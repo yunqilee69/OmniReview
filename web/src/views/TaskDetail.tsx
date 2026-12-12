@@ -4,25 +4,33 @@ import {
   Spin, Statistic, Table, Tag, Typography,
 } from 'antd'
 import {
-  ArrowLeftOutlined, DownloadOutlined, PauseCircleOutlined, PlayCircleOutlined,
-  RedoOutlined, SendOutlined,
+  ArrowLeftOutlined, CopyOutlined, DownloadOutlined, PauseCircleOutlined,
+  PlayCircleOutlined, RedoOutlined, SendOutlined,
 } from '@ant-design/icons'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Dispatch, Finding, Task, TaskResult } from '../types'
 import { SeverityTag, StatusTag, fmtDur, fmtTime, kindText, rangeText } from '../lib/format'
+import { copyText } from '../lib/clipboard'
+import { findingToMarkdown, findingsToMarkdown } from '../lib/findingMd'
 
 export default function TaskDetail() {
   const { id = '' } = useParams()
   const { message, modal } = AntApp.useApp()
   const [data, setData] = useState<TaskResult | null>(null)
+  const [repo, setRepo] = useState('')
   const [loading, setLoading] = useState(true)
   const timer = useRef<number | null>(null)
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     try {
-      setData(await api.taskResult(id))
+      const r = await api.taskResult(id)
+      setData(r)
+      // 仓库名只用于"复制出去给开发智能体"的抬头，失败也不该影响主流程
+      api.getProject(r.task.project_id)
+        .then((p) => setRepo(p.repo_full_name || p.repo_url))
+        .catch(() => setRepo(''))
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -41,6 +49,12 @@ export default function TaskDetail() {
     }, 4000)
     return () => { if (timer.current) window.clearInterval(timer.current) }
   }, [running, load])
+
+  const copy = async (text: string, okText: string) => {
+    const ok = await copyText(text)
+    if (ok) message.success(okText)
+    else message.error('复制失败：浏览器不允许写入剪贴板，请手动选择文本')
+  }
 
   const act = async (fn: () => Promise<unknown>, okText: string) => {
     try {
@@ -167,19 +181,55 @@ export default function TaskDetail() {
           {t.message && <Descriptions.Item label="消息" span={2}>{t.message}</Descriptions.Item>}
           {t.error && (
             <Descriptions.Item label="错误" span={2}>
-              <Typography.Text type="danger">{t.error}</Typography.Text>
+              <Space align="start">
+                <Typography.Text type="danger">{t.error}</Typography.Text>
+                <Button
+                  size="small" type="text" icon={<CopyOutlined />}
+                  onClick={() => copy(t.error, '已复制错误信息')}
+                />
+              </Space>
             </Descriptions.Item>
           )}
         </Descriptions>
       </Card>
 
-      <Typography.Title level={5}>审查结果（{findings.length}）</Typography.Title>
+      <Space style={{ width: '100%', justifyContent: 'space-between', alignItems: 'center', margin: '8px 0' }}>
+        <Typography.Title level={5} style={{ margin: 0 }}>审查结果（{findings.length}）</Typography.Title>
+        <Space>
+          <Button
+            size="small" icon={<CopyOutlined />} disabled={findings.length === 0}
+            title="把全部问题整理成一段可直接粘给开发智能体的文本"
+            onClick={() => copy(findingsToMarkdown(t, findings, repo), '已复制全部问题（可直接粘给开发智能体）')}
+          >
+            复制全部问题
+          </Button>
+          {findings.some((f) => f.severity === 'critical' || f.severity === 'high') && (
+            <Button
+              size="small" type="primary" ghost icon={<CopyOutlined />}
+              title="只复制 critical / high"
+              onClick={() => copy(
+                findingsToMarkdown(t, findings.filter((f) => ['critical', 'high'].includes(f.severity)), repo),
+                '已复制需处理的问题（critical / high）',
+              )}
+            >
+              复制需处理
+            </Button>
+          )}
+        </Space>
+      </Space>
       {findings.length === 0 ? (
         <Card><Empty description={t.status === 'failed' ? '审查失败，请看上面的错误' : '没有发现记录'} /></Card>
       ) : (
         <Collapse
           items={findings.map((f: Finding) => ({
             key: f.id,
+            extra: (
+              <Button
+                size="small" type="text" icon={<CopyOutlined />}
+                title="复制这一条"
+                onClick={(e) => { e.stopPropagation(); copy(findingToMarkdown(f, repo), '已复制这一条') }}
+              />
+            ),
             label: (
               <Space wrap>
                 <SeverityTag severity={f.severity} />

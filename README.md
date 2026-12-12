@@ -335,6 +335,40 @@ POST /webhook/github      头：X-GitHub-Event: pull_request
 
 **中断**：`ocr` 收到 SIGTERM 后仍会把已得结果落盘，并在 stderr 给出 `--resume <session_id>`。所以中断是**暂停**而不是丢弃。本项目为此专门把 `cmd.Cancel` 从默认的 SIGKILL 改成 SIGTERM——否则拿不到 session，续跑就变成了重跑。
 
+## 「为什么任务一直排队」——心跳与看门狗
+
+一个镜像两个进程，`serve` 自己看不到 `worker` 是否活着。所以：
+
+- **worker 每 5 秒写一次心跳**（`worker_heartbeat` 表）
+- `GET /api/status` 返回 `worker.online`、队列构成、以及一句人话结论 `hint`
+- 面板顶部有状态条：worker 离线 → 红色横幅写明「任务不会被取走」；
+  有任务在退避等待 → 黄色横幅带下次重跑时间；正常执行 → 蓝色一行
+
+判定逻辑：
+
+| 情况 | 面板显示 | 任务会怎样 |
+|---|---|---|
+| worker 从没启动过 | 红色：请运行 `docker compose up` 或 `omnireview worker` | 一直排队 |
+| worker 心跳超 30 秒 | 红色：worker 已离线 | 一直排队，直到它回来 |
+| worker 在线、有任务在执行 | 蓝色：串行处理，其余排队 | 数秒内被取走 |
+| 任务在自动重试退避中 | 黄色：最早 X 点重跑 | 到点自动重跑 |
+
+### 看门狗（常驻在 serve 里）
+
+worker 被 `SIGKILL`（OOM、`docker kill`、`kill -9`）时没机会收尾，任务会永远停在
+`running`。只靠固定时长的 stale 判定意味着用户要盯着一个永远「执行中」的任务等两小时。
+
+所以 serve 每 60 秒跑一次清理：
+
+| 条件 | 动作 |
+|---|---|
+| **没有** worker 在线，且有 `running` 超过 3 分钟 | 立刻重排（进程已不存在，不可能还在推进） |
+| 有 worker 在线，且有 `running` 超过 `OMNIREVIEW_WORKER_STALE_AFTER`（默认 2h） | 重排（避免误杀正常长任务） |
+
+放在 serve 而不是 worker 的原因很直接：要处理的场景恰恰是「worker 已经不在了」。
+
+worker 自己优雅退出（SIGTERM）时也会把手上那条任务放回队列，不必等看门狗。
+
 ## 失败与重试：两层，各管一段
 
 模型报错时不会一直卡着——但「不卡」要从两个层面保证。
