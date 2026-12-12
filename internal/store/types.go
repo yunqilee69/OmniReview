@@ -61,6 +61,8 @@ type Project struct {
 	TimeoutMin      int    `json:"timeout_min"`
 	MaxTokensBudget int    `json:"max_tokens_budget"`
 	RulesJSON       string `json:"rules_json"`
+	RuleSetIDs      string `json:"rule_set_ids"`
+	Thinking        string `json:"thinking"`
 	RulePath        string `json:"rule_path"`
 	Exclude         string `json:"exclude"`
 
@@ -87,15 +89,17 @@ type DispatchTarget struct {
 }
 
 type LLMProfile struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	BaseURL   string `json:"base_url"`
-	Model     string `json:"model"`
-	Protocol  string `json:"protocol"`
-	TokenEnc  string `json:"-"`
-	HasToken  bool   `json:"has_token"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	BaseURL         string `json:"base_url"`
+	Model           string `json:"model"`
+	Protocol        string `json:"protocol"`
+	TokenEnc        string `json:"-"`
+	ThinkingOptions string `json:"thinking_options"`
+	DefaultThinking string `json:"default_thinking"`
+	HasToken        bool   `json:"has_token"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 type Task struct {

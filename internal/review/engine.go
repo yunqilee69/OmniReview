@@ -47,17 +47,33 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		return e.fail(ctx, task, "仓库凭据解密失败: "+err.Error())
 	}
 
-	llm := ocr.LLM{}
+	// 模型端点、token、思考强度全部写进「本项目专属」的 OCR_HOME/config.json。
+	//
+	// 不能用 OCR_LLM_* 环境变量：实测一旦设了环境变量，config.json 里的
+	// llm.extra_body 就不再注入请求——而 extra_body 是唯一能控制
+	// reasoning_effort / thinking 预算的入口。
+	home := ocr.ProjectHome(e.OCRHome, proj.ID)
+	llmCfg := ocr.LLMConfig{}
 	if proj.LLMProfileID != "" {
 		prof, perr := e.Store.GetLLMProfile(ctx, proj.LLMProfileID)
 		if perr != nil {
-			return e.fail(ctx, task, "加载 LLM 配置失败: "+perr.Error())
+			return e.fail(ctx, task, "加载模型配置失败: "+perr.Error())
 		}
 		token, terr := e.box().Open(prof.TokenEnc)
 		if terr != nil {
-			return e.fail(ctx, task, "LLM 凭据解密失败: "+terr.Error())
+			return e.fail(ctx, task, "模型凭据解密失败: "+terr.Error())
 		}
-		llm = ocr.LLM{BaseURL: prof.BaseURL, Token: token, Model: prof.Model, Protocol: prof.Protocol}
+		extra, xerr := resolveThinking(prof, proj.Thinking)
+		if xerr != nil {
+			return e.fail(ctx, task, xerr.Error())
+		}
+		llmCfg = ocr.LLMConfig{
+			URL: prof.BaseURL, AuthToken: token, Model: prof.Model,
+			Protocol: prof.Protocol, ExtraBody: extra,
+		}
+	}
+	if err := ocr.WriteHomeConfig(home, llmCfg); err != nil {
+		return e.fail(ctx, task, "写入模型配置失败: "+err.Error())
 	}
 
 	baseRef := task.BaseRef
@@ -82,8 +98,8 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		return e.fail(ctx, task, "准备仓库失败: "+err.Error())
 	}
 
-	// 项目级规则：面板里配的优先，其次显式路径，最后交给仓库自己管
-	rulePath, cleanupRules, rerr := materializeRules(proj)
+	// 规则：选用的规则库条目 → 合成一份 rule.json → 临时文件传给 ocr
+	rulePath, cleanupRules, rerr := e.composeRules(ctx, proj)
 	if rerr != nil {
 		return e.fail(ctx, task, rerr.Error())
 	}
@@ -186,7 +202,7 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		}
 	}
 
-	runner := &ocr.Runner{Bin: e.OCRBin, Home: e.OCRHome, LLM: llm}
+	runner := &ocr.Runner{Bin: e.OCRBin, Home: home}
 
 	// 中断通道：同时响应进程上下文和数据库里的 cancel 标记。
 	runCtx, cancel := context.WithCancel(ctx)

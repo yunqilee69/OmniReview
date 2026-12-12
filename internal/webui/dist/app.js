@@ -158,7 +158,7 @@ async function viewProjects() {
       </div>
     </div>`;
 
-  const openNew = () => projectForm(null, llm, () => route());
+  const openNew = () => projectForm(null, () => route());
   $('#btnNewProject').onclick = openNew;
   $('#btnNewProject2').onclick = openNew;
 
@@ -169,7 +169,7 @@ async function viewProjects() {
     };
   });
   app.querySelectorAll('[data-edit]').forEach(b => {
-    b.onclick = () => projectForm(projects.find(x => x.id === b.dataset.edit), llm, () => route());
+    b.onclick = () => projectForm(projects.find(x => x.id === b.dataset.edit), () => route());
   });
   app.querySelectorAll('[data-del]').forEach(b => {
     b.onclick = async () => {
@@ -191,8 +191,9 @@ function llmName(llm, id) {
 
 async function viewProjectDetail(id) {
   const proj = await api('/projects/' + encodeURIComponent(id));
-  const [llm, running, history] = await Promise.all([
+  const [llm, ruleSets, running, history] = await Promise.all([
     api('/llm-profiles'),
+    api('/rule-sets'),
     api(`/tasks?project_id=${encodeURIComponent(id)}&status=queued,running&limit=20`),
     api(`/tasks?project_id=${encodeURIComponent(id)}&limit=20`),
   ]);
@@ -213,9 +214,13 @@ async function viewProjectDetail(id) {
         <div>模型：<span style="color:var(--fg)">${esc(llmName(llm, proj.llm_profile_id))}</span></div>
         <div>门禁：<span style="color:var(--fg)">评论 ≥${esc(proj.report_severity)} · 通知 ≥${esc(proj.notify_severity)}</span></div>
         <div>effort：<span style="color:var(--fg)">${esc(proj.effort)}</span> · 并发 <span style="color:var(--fg)">${proj.concurrency}</span></div>
-        <div>项目规则：${proj.rules_json
-          ? `<span style="color:var(--ok)">${(JSON.parse(proj.rules_json).rules || []).length} 条（面板配置）</span>`
-          : '<span>沿用仓库 .opencodereview/rule.json</span>'}</div>
+        <div>思考强度：<span style="color:var(--fg)">${esc(proj.thinking || '跟随模型默认')}</span></div>
+        <div>规则库：${(() => {
+          let ids = []; try { ids = JSON.parse(proj.rule_set_ids || '[]'); } catch (e) {}
+          if (!ids.length) return '<span>仅内置规则 + 仓库 .opencodereview/rule.json</span>';
+          const names = ids.map(i => (ruleSets.find(r => r.id === i) || {}).name || i);
+          return `<span style="color:var(--ok)">${names.map(esc).join(' / ')}</span>`;
+        })()}</div>
       </div>
     </div>
 
@@ -244,7 +249,7 @@ async function viewProjectDetail(id) {
     <div id="historyBox"></div>
   `;
 
-  $('#btnEdit').onclick = () => projectForm(proj, llm, () => route());
+  $('#btnEdit').onclick = () => projectForm(proj, () => route());
 
   renderRunning(running.items);
   renderHistory(history.items);
@@ -511,34 +516,72 @@ function projName(projects, id) {
 /* ==================== 四、配置 ==================== */
 
 async function viewConfig() {
-  const [llm, settings, projects] = await Promise.all([
-    api('/llm-profiles'), api('/settings'), api('/projects'),
+  const [llm, settings, projects, ruleSets] = await Promise.all([
+    api('/llm-profiles'), api('/settings'), api('/projects'), api('/rule-sets'),
   ]);
 
   app.innerHTML = `
-    <div class="page-head"><h2>配置</h2></div>
+    <div class="page-head"><h2>配置</h2>
+      <span class="muted" style="font-size:13px">模型、规则库、Webhook 统一在这里维护，项目只做选择</span></div>
 
     <h3>模型</h3>
     <div class="card">
       <div class="hint" style="margin-top:0;margin-bottom:12px">
-        OpenCodeReview 通过 <code>OCR_LLM_URL</code> / <code>OCR_LLM_TOKEN</code> /
-        <code>OCR_LLM_MODEL</code> 三个环境变量取用模型，每次调用独立注入，
-        所以不同项目可以用不同模型而不串味。
+        每份模型配置可带多个<b>思考强度档位</b>（如「关闭 / 低 / 高」），
+        每档是一段原样合并进请求体的参数。项目审查时按需选一个。
       </div>
       ${llm.length === 0 ? '<div class="empty">还没有配置模型</div>' : `
       <table>
-        <thead><tr><th>名称</th><th>端点</th><th>模型</th><th>协议</th><th>令牌</th><th></th></tr></thead>
-        <tbody>${llm.map(x => `
+        <thead><tr><th>名称</th><th>端点</th><th>模型</th><th>协议</th><th>思考强度</th><th>令牌</th><th></th></tr></thead>
+        <tbody>${llm.map(x => {
+          let opts = [];
+          try { opts = JSON.parse(x.thinking_options || '[]'); } catch (e) {}
+          return `
           <tr>
             <td>${esc(x.name)}</td>
             <td class="mono">${esc(x.base_url)}</td>
             <td class="mono">${esc(x.model)}</td>
             <td>${esc(x.protocol)}</td>
+            <td>${opts.length
+              ? opts.map(o => `<span class="badge ${o.label === x.default_thinking ? 'completed' : 'queued'}"
+                   style="margin-right:4px">${esc(o.label)}</span>`).join('')
+              : '<span class="muted">未配置</span>'}</td>
             <td>${x.has_token ? '<span class="badge completed">已配置</span>' : '<span class="badge off">未配置</span>'}</td>
             <td style="text-align:right"><button class="sm ghost" data-llm="${esc(x.id)}">编辑</button></td>
-          </tr>`).join('')}</tbody>
+          </tr>`;
+        }).join('')}</tbody>
       </table>`}
       <div class="row-actions"><button class="primary" id="btnNewLLM">+ 新增模型</button></div>
+    </div>
+
+    <h3>规则库</h3>
+    <div class="card">
+      <div class="hint" style="margin-top:0;margin-bottom:12px">
+        ocr 内置 60+ 种文件类型规则，<b>按文件路径自动生效，不需要配</b>
+        （<code>*.java</code> 走 Java 规则、<code>*.py</code> 走 Python 规则）。
+        这里维护的是<b>你们自己的规范</b>：一条规则 = 一个覆盖范围 + 一段条目，可被多个项目复用。
+      </div>
+      ${ruleSets.length === 0 ? '<div class="empty">规则库还是空的</div>' : `
+      <table>
+        <thead><tr><th>名称</th><th>作用范围</th><th>与内置规则</th><th>状态</th><th></th></tr></thead>
+        <tbody>${ruleSets.map(r => `
+          <tr>
+            <td>${esc(r.name)}</td>
+            <td class="mono">${esc(r.path_glob)}</td>
+            <td>${r.merge_system_rule
+              ? '<span class="badge completed">叠加</span>'
+              : '<span class="badge failed">替换内置</span>'}</td>
+            <td>${r.enabled ? '<span class="badge completed">启用</span>' : '<span class="badge off">停用</span>'}</td>
+            <td style="text-align:right">
+              <button class="sm ghost" data-rule="${esc(r.id)}">编辑</button>
+              <button class="sm ghost danger" data-ruledel="${esc(r.id)}">删</button>
+            </td>
+          </tr>`).join('')}</tbody>
+      </table>`}
+      <div class="row-actions">
+        <button class="primary" id="btnNewRule">+ 新增规则</button>
+        <button class="ghost" id="btnBuiltin">查看内置默认规则</button>
+      </div>
     </div>
 
     <h3>Webhook</h3>
@@ -550,7 +593,7 @@ async function viewConfig() {
       </div>
       <div class="hint">
         Content type 选 <code>application/json</code>，事件只勾 <code>Pull requests</code>。
-        本服务只处理 opened / synchronize / reopened，其它事件一律 200 丢弃（GitHub 会对非 2xx 反复重投）。
+        只处理 opened / synchronize / reopened，其它事件一律 200 丢弃（GitHub 会对非 2xx 反复重投）。
       </div>
 
       <label>验签密钥（Secret）</label>
@@ -561,11 +604,9 @@ async function viewConfig() {
         <button id="btnGen">生成随机密钥</button>
         ${settings.webhook_secret_set ? '<button class="danger" id="btnClearSecret">清除</button>' : ''}
       </div>
-      <div class="hint">填了密钥后，入站请求必须带正确的 <code>X-Hub-Signature-256</code>。密钥存在数据库里，可随时轮换。</div>
 
       <label>公开访问地址</label>
       <input id="whPublic" value="${esc(settings.public_base_url)}" placeholder="http://10.0.0.1:7788">
-      <div class="hint">用于拼上面的 Webhook 地址，以及通知里的任务链接。</div>
 
       <label>GitHub API 基址</label>
       <input id="whApi" value="${esc(settings.github_api_base)}" placeholder="https://api.github.com">
@@ -577,7 +618,7 @@ async function viewConfig() {
     <h3>新建项目时的默认值</h3>
     <div class="card">
       <div class="grid3">
-        <div><label>Effort</label><select id="defEffort">
+        <div><label>Effort（审查投入）</label><select id="defEffort">
           ${['', 'low', 'medium', 'high'].map(v => `<option value="${v}" ${(settings.default_effort || '') === v ? 'selected' : ''}>${v || '（默认 medium）'}</option>`).join('')}
         </select></div>
         <div><label>并发子任务</label><input id="defConc" value="${esc(settings.default_concurrency || '')}" placeholder="2"></div>
@@ -606,9 +647,23 @@ async function viewConfig() {
     b.onclick = () => llmForm(llm.find(x => x.id === b.dataset.llm), () => route());
   });
 
+  $('#btnNewRule').onclick = () => ruleSetForm(null, () => route());
+  app.querySelectorAll('[data-rule]').forEach(b => {
+    b.onclick = () => ruleSetForm(ruleSets.find(x => x.id === b.dataset.rule), () => route());
+  });
+  app.querySelectorAll('[data-ruledel]').forEach(b => {
+    b.onclick = async () => {
+      const r = ruleSets.find(x => x.id === b.dataset.ruledel);
+      if (!confirm(`删除规则「${r.name}」？引用它的项目会少一条规则。`)) return;
+      try { await api('/rule-sets/' + encodeURIComponent(r.id), { method: 'DELETE' });
+        toast('已删除'); route(); } catch (e) { toast(e.message, true); }
+    };
+  });
+  $('#btnBuiltin').onclick = () => builtinRulesModal(ruleSets, () => route());
+
   $('#btnCopy').onclick = async () => {
     try { await navigator.clipboard.writeText(settings.webhook_url); toast('已复制'); }
-    catch { $('#whUrl').select(); toast('已选中，请手动复制'); }
+    catch (e) { $('#whUrl').select(); toast('已选中，请手动复制'); }
   };
   $('#btnGen').onclick = () => {
     const a = new Uint8Array(24); crypto.getRandomValues(a);
@@ -649,8 +704,6 @@ async function viewConfig() {
     route();
   };
 }
-
-/* ==================== 五、任务详情 ==================== */
 
 async function viewTaskDetail(id) {
   const data = await api('/tasks/' + encodeURIComponent(id) + '/result');
@@ -772,11 +825,24 @@ async function viewTaskDetail(id) {
 
 /* ==================== 弹窗表单 ==================== */
 
-function projectForm(p, llm, onDone) {
+async function projectForm(p, onDone) {
   p = p || {};
+  const [llm, ruleSets] = await Promise.all([api('/llm-profiles'), api('/rule-sets')]);
+
+  let chosenSets = [];
+  try { chosenSets = JSON.parse(p.rule_set_ids || '[]'); } catch (e) { chosenSets = []; }
+  if (!Array.isArray(chosenSets)) chosenSets = [];
+
+  const llmOpts = (sel) => llm.map(x => {
+    let labels = [];
+    try { labels = JSON.parse(x.thinking_options || '[]').map(o => o.label); } catch (e) {}
+    return `<option value="${esc(x.id)}" data-labels="${esc(labels.join('|'))}"
+      ${sel === x.id ? 'selected' : ''}>${esc(x.name)} · ${esc(x.model)}</option>`;
+  }).join('');
+
   $('#modalBody').innerHTML = `
     <h2>${p.id ? '编辑项目' : '新增项目'}</h2>
-    <div class="hint">仓库地址与访问令牌是必填项；其余走默认值即可，之后还能改。</div>
+    <div class="hint">名称和 Git 地址必填；模型、规则库从配置页里选，不用在这里重复写。</div>
 
     <label>名称 <span class="req">*</span></label>
     <input id="pName" value="${esc(p.name || '')}" placeholder="nebula">
@@ -794,24 +860,41 @@ function projectForm(p, llm, onDone) {
 
     <label>访问令牌 ${p.has_token ? '<span class="muted">（已保存，留空不修改）</span>' : ''}</label>
     <input id="pToken" type="password" placeholder="${p.has_token ? '已配置' : 'ghp_... ／ fine-grained token'}">
-    <div class="hint">用于克隆仓库、回写 MR 评论、读取 MR 列表。仅在需要回写 PR 时才必须。</div>
 
     <div class="grid2">
-      <div><label>模型配置</label>
-        <select id="pLLM">${['<option value="">（未选择）</option>'].concat(
-          llm.map(x => `<option value="${esc(x.id)}" ${p.llm_profile_id === x.id ? 'selected' : ''}>${esc(x.name)} · ${esc(x.model)}</option>`)
-        ).join('')}</select></div>
-      <div><label>Effort</label><select id="pEffort">
+      <div><label>模型</label>
+        <select id="pLLM"><option value="">（未选择）</option>${llmOpts(p.llm_profile_id)}</select></div>
+      <div><label>思考强度</label>
+        <select id="pThinking"><option value="">（用模型默认）</option></select></div>
+    </div>
+    <div class="hint" id="pThinkHint"></div>
+
+    <label>规则库（可多选，留空则用仓库自带的 .opencodereview/rule.json）</label>
+    <div class="card" style="background:#0b0d12;padding:10px 12px;margin:0">
+      ${ruleSets.length === 0
+        ? '<div class="hint">规则库是空的，先去配置页添加</div>'
+        : ruleSets.map(r => `
+          <label style="display:flex;gap:9px;align-items:flex-start;margin:6px 0;cursor:pointer">
+            <input type="checkbox" class="pRuleChk" value="${esc(r.id)}"
+              ${chosenSets.includes(r.id) ? 'checked' : ''}
+              style="width:auto;margin-top:3px" ${r.enabled ? '' : 'disabled'}>
+            <span>
+              <span style="color:var(--fg);font-size:13px">${esc(r.name)}</span>
+              <span class="mono" style="font-size:11.5px;color:var(--fg-dim)"> · ${esc(r.path_glob)}</span>
+              ${r.merge_system_rule ? '' : '<span class="badge failed" style="margin-left:6px">替换内置</span>'}
+              ${r.enabled ? '' : '<span class="badge off" style="margin-left:6px">已停用</span>'}
+            </span>
+          </label>`).join('')}
+    </div>
+    <div class="hint">内置的语言规则（Java / Python / Go…）永远自动生效，不需要选。</div>
+
+    <div class="grid3">
+      <div><label>Effort（审查投入）</label><select id="pEffort">
         ${['low', 'medium', 'high'].map(v =>
           `<option ${(p.effort || 'medium') === v ? 'selected' : ''}>${v}</option>`).join('')}
       </select></div>
-    </div>
-
-    <div class="grid3">
       <div><label>并发子任务</label><input id="pConc" type="number" value="${p.concurrency || 2}"></div>
       <div><label>超时（分钟）</label><input id="pTimeout" type="number" value="${p.timeout_min || 15}"></div>
-      <div><label>token 预算（0 不限）</label>
-        <input id="pBudget" type="number" value="${p.max_tokens_budget || 0}"></div>
     </div>
 
     <div class="grid2">
@@ -828,31 +911,10 @@ function projectForm(p, llm, onDone) {
     <label>排除规则（gitignore 风格，逗号分隔）</label>
     <input id="pExclude" value="${esc(p.exclude || '')}" placeholder="**/generated/*,**/node_modules/*,**/*.min.js">
 
-    <label style="margin-top:20px">项目级审查规则（rule.json）</label>
-    <div class="hint" style="margin:0 0 8px">
-      内置的 70 份语言规则会按文件路径自动匹配（<code>*.java</code> 走 java 规则、
-      <code>*.py</code> 走 python 规则），<strong>不需要在这里配</strong>。
-      这里只写本项目的特殊规范。留空则沿用仓库里的 <code>.opencodereview/rule.json</code>。
-    </div>
-    <textarea id="pRules" style="min-height:132px" placeholder='{
-  "rules": [
-    {
-      "path": "**/*.java",
-      "rule": "#### 团队强制规范\n- 数据访问一律走 MyBatis Mapper，禁止在 Service 里拼 SQL\n- DTO 禁止直接返回实体类",
-      "merge_system_rule": true
-    }
-  ]
-}'>${esc(p.rules_json || '')}</textarea>
-    <div class="hint" id="pRulesSummary"></div>
-    <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
-      <input id="pRuleFiles" placeholder="校验用文件路径，逗号分隔，例如 src/A.java,src/b.py"
-             style="flex:1;min-width:220px">
-      <button class="sm" id="pRuleCheck" type="button">校验规则命中</button>
-    </div>
-    <div id="pRuleResult"></div>
-
     <details style="margin-top:16px">
-      <summary>高级：分发渠道与自动修复</summary>
+      <summary>高级：分发渠道 / token 预算 / 自动修复</summary>
+      <div style="margin-top:8px"><label>token 预算（0 不限）</label>
+        <input id="pBudget" type="number" value="${p.max_tokens_budget || 0}"></div>
       <label>分发渠道（JSON）</label>
       <textarea id="pDispatch">${esc(p.dispatch_json || '[]')}</textarea>
       <div class="hint">例：<code>[{"channel":"pr_summary","enabled":true},{"channel":"pr_line_comment","enabled":true},{"channel":"wecom","url":"https://qyapi.weixin.qq.com/...","enabled":true}]</code></div>
@@ -864,6 +926,8 @@ function projectForm(p, llm, onDone) {
         <div><label>每个 MR 最多自动修复轮次</label>
           <input id="pMaxRounds" type="number" value="${p.max_fix_rounds || 2}"></div>
       </div>
+      <label style="margin-top:14px">手工规则 JSON（兼容用，一般不需要）</label>
+      <textarea id="pRules" style="min-height:80px">${esc(p.rules_json || '')}</textarea>
     </details>
 
     <div class="row-actions">
@@ -871,70 +935,37 @@ function projectForm(p, llm, onDone) {
       <button class="ghost" id="pClose">取消</button>
     </div>`;
 
+  // 思考强度随模型级联
+  const syncThinking = () => {
+    const sel = $('#pLLM');
+    const opt = sel.options[sel.selectedIndex];
+    const labels = (opt && opt.dataset.labels ? opt.dataset.labels : '').split('|').filter(Boolean);
+    const cur = p.thinking || '';
+    $('#pThinking').innerHTML = '<option value="">（用模型默认）</option>' +
+      labels.map(l => `<option ${l === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    $('#pThinkHint').textContent = labels.length
+      ? '该模型可选档位：' + labels.join(' / ')
+      : (sel.value ? '该模型没有配置思考强度档位' : '先选模型');
+  };
+  $('#pLLM').onchange = syncThinking;
+  syncThinking();
+
   $('#modal').hidden = false;
   $('#pClose').onclick = () => { $('#modal').hidden = true; };
-
-  const rulesSummary = () => {
-    const box = $('#pRulesSummary');
-    const raw = $('#pRules').value.trim();
-    if (!raw) { box.textContent = '未配置 —— 沿用仓库内 .opencodereview/rule.json（如果你放了的话）'; return; }
-    try {
-      const rf = JSON.parse(raw);
-      const arr = rf.rules || [];
-      const paths = arr.map(x => x.path).filter(Boolean);
-      const replaces = arr.some(x => x.merge_system_rule === false);
-      box.innerHTML = `${arr.length} 条规则，覆盖：<span class="mono">${esc(paths.join(' / ') || '（无 path）')}</span>`
-        + (replaces
-            ? ' <span style="color:var(--critical)">· 含 merge_system_rule=false，会替换内置规则</span>'
-            : ' · 与内置规则叠加');
-    } catch (e) {
-      box.innerHTML = `<span style="color:var(--critical)">JSON 解析失败：${esc(e.message)}</span>`;
-    }
-  };
-  $('#pRules').addEventListener('input', rulesSummary);
-  rulesSummary();
-
-  $('#pRuleCheck').onclick = async () => {
-    const box = $('#pRuleResult');
-    const files = $('#pRuleFiles').value.split(',').map(x => x.trim()).filter(Boolean);
-    if (!files.length) { toast('先填几个文件路径才能校验', true); return; }
-    if (!p.id) { toast('先保存项目，再校验规则', true); return; }
-    box.innerHTML = '<div class="hint">校验中……</div>';
-    try {
-      const r = await api(`/projects/${encodeURIComponent(p.id)}/rules/check`, {
-        method: 'POST',
-        body: JSON.stringify({ rules_json: $('#pRules').value.trim(), files }),
-      });
-      box.innerHTML = `
-        <table style="margin-top:8px;font-size:12.5px">
-          <thead><tr><th>文件</th><th>命中来源</th><th>pattern</th></tr></thead>
-          <tbody>${r.matches.map(m => `
-            <tr>
-              <td class="mono">${esc(m.file)}</td>
-              <td>${m.error
-                    ? `<span style="color:var(--critical)">${esc(m.error.slice(0, 120))}</span>`
-                    : (m.source && m.source.indexOf('built-in') >= 0
-                        ? `<span style="color:var(--medium)">${esc(m.source)}</span>`
-                        : `<span style="color:var(--ok)">${esc(m.source)}</span>`)}</td>
-              <td class="mono">${esc(m.pattern || '—')}</td>
-            </tr>`).join('')}</tbody>
-        </table>
-        <div class="hint">${esc(r.note)}</div>`;
-    } catch (e) {
-      box.innerHTML = `<div class="warn" style="margin-top:8px">${esc(e.message)}</div>`;
-    }
-  };
-
   $('#pSave').onclick = async () => {
     const name = $('#pName').value.trim();
     const url = $('#pURL').value.trim();
     if (!name || !url) { toast('名称和 Git 地址是必填的', true); return; }
+    const ids = Array.from(document.querySelectorAll('.pRuleChk'))
+      .filter(c => c.checked).map(c => c.value);
     const body = {
       id: p.id || '', name, repo_url: url,
       repo_full_name: $('#pFull').value.trim(),
       default_branch: $('#pBranch').value.trim() || 'main',
       access_token: $('#pToken').value,
       llm_profile_id: $('#pLLM').value,
+      thinking: $('#pThinking').value,
+      rule_set_ids: JSON.stringify(ids),
       effort: $('#pEffort').value,
       concurrency: Number($('#pConc').value) || 2,
       timeout_min: Number($('#pTimeout').value) || 15,
@@ -942,8 +973,8 @@ function projectForm(p, llm, onDone) {
       report_severity: $('#pReport').value,
       notify_severity: $('#pNotify').value,
       exclude: $('#pExclude').value.trim(),
-      rules_json: $('#pRules').value.trim(),
       dispatch_json: $('#pDispatch').value.trim() || '[]',
+      rules_json: $('#pRules').value.trim(),
       auto_fix: $('#pAutoFix').value === '1',
       max_fix_rounds: Number($('#pMaxRounds').value) || 2,
       enabled: p.enabled !== false,
@@ -959,33 +990,114 @@ function projectForm(p, llm, onDone) {
 
 function llmForm(p, onDone) {
   p = p || {};
+  let opts = [];
+  try { opts = JSON.parse(p.thinking_options || '[]'); } catch (e) { opts = []; }
+  if (!Array.isArray(opts)) opts = [];
+
+  const PRESETS = [
+    { label: '关闭', extra_body: { reasoning_effort: 'none' } },
+    { label: '低',   extra_body: { reasoning_effort: 'low' } },
+    { label: '中',   extra_body: { reasoning_effort: 'medium' } },
+    { label: '高',   extra_body: { reasoning_effort: 'high' } },
+  ];
+
   $('#modalBody').innerHTML = `
     <h2>${p.id ? '编辑' : '新增'}模型配置</h2>
     <div class="info">协议必须选 <code>openai</code> 才能对接 OpenAI 兼容网关；
-      <code>base_url</code> 要带上 <code>/v1</code>（OCR 会自行拼 <code>/chat/completions</code>）。
-      协议留空会默认打 <code>/v1/messages</code>，表现为 404，很容易被误读成「API key 无效」。</div>
+      <code>base_url</code> 要带 <code>/v1</code>（OCR 会自行拼 <code>/chat/completions</code>）。
+      协议留空会默认打 <code>/v1/messages</code>，表现为 404。</div>
+
     <label>名称 <span class="req">*</span></label>
     <input id="lName" value="${esc(p.name || '')}" placeholder="omnigate-glm">
     <label>Base URL <span class="req">*</span></label>
-    <input id="lURL" value="${esc(p.base_url || '')}" placeholder="http://10.0.0.2:17777/v1">
-    <label>模型 <span class="req">*</span></label>
-    <input id="lModel" value="${esc(p.model || '')}" placeholder="glm-5.3">
-    <label>协议</label>
-    <select id="lProto">${['openai', 'anthropic'].map(v =>
-      `<option ${(p.protocol || 'openai') === v ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <input id="lURL" value="${esc(p.base_url || '')}" placeholder="http://127.0.0.1:17777/v1">
+    <div class="grid2">
+      <div><label>模型 <span class="req">*</span></label>
+        <input id="lModel" value="${esc(p.model || '')}" placeholder="glm-5.3"></div>
+      <div><label>协议</label>
+        <select id="lProto">${['openai', 'anthropic'].map(v =>
+          `<option ${(p.protocol || 'openai') === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    </div>
+
     <label>API Token ${p.has_token ? '<span class="muted">（已保存，留空不修改）</span>' : ''}</label>
     <input id="lToken" type="password" placeholder="${p.has_token ? '已配置' : 'sk-... ／ vk-...'}">
+
+    <label style="margin-top:20px">思考强度档位</label>
+    <div class="hint" style="margin:0 0 8px">
+      每个档位是原样合并进请求体的一段参数。不同提供商开关不同：
+      OpenAI 兼容端点用 <code>reasoning_effort</code>；Anthropic 用 <code>thinking</code>。
+      不需要就留空，走端点默认行为。
+    </div>
+    <div id="lOpts"></div>
+    <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+      <button class="sm" id="lAddOpt" type="button">+ 添加一行</button>
+      <button class="sm ghost" id="lPresets" type="button">套用 OpenAI 四档预设</button>
+    </div>
+
+    <label style="margin-top:16px">默认档位（项目未选时使用）</label>
+    <select id="lDefault"></select>
+
     <div class="row-actions">
       <button class="primary" id="lSave">保存</button>
       <button class="ghost" id="lClose">取消</button>
     </div>`;
+
+  const renderOpts = () => {
+    const box = $('#lOpts');
+    box.innerHTML = opts.length === 0
+      ? '<div class="hint">还没有档位</div>'
+      : opts.map((o, i) => `
+        <div style="display:flex;gap:8px;margin-bottom:6px;align-items:center">
+          <input class="opt-label" data-i="${i}" value="${esc(o.label || '')}"
+                 placeholder="档位名，如 高" style="width:130px">
+          <input class="opt-body" data-i="${i}" class="mono"
+                 value="${esc(JSON.stringify(o.extra_body || {}))}"
+                 placeholder='{"reasoning_effort":"high"}' style="flex:1">
+          <button class="sm ghost danger" data-delopt="${i}" type="button">删</button>
+        </div>`).join('');
+    box.querySelectorAll('.opt-label').forEach(el => {
+      el.oninput = () => { opts[Number(el.dataset.i)].label = el.value; renderDefault(); };
+    });
+    box.querySelectorAll('.opt-body').forEach(el => {
+      el.oninput = () => {
+        const i = Number(el.dataset.i);
+        try { opts[i].extra_body = el.value.trim() ? JSON.parse(el.value) : {}; el.style.borderColor = ''; }
+        catch (e) { el.style.borderColor = 'var(--critical)'; }
+      };
+    });
+    box.querySelectorAll('[data-delopt]').forEach(el => {
+      el.onclick = () => { opts.splice(Number(el.dataset.delopt), 1); renderOpts(); renderDefault(); };
+    });
+    renderDefault();
+  };
+  const renderDefault = () => {
+    const sel = $('#lDefault');
+    const cur = sel.value || p.default_thinking || '';
+    sel.innerHTML = '<option value="">（不指定）</option>' + opts
+      .filter(o => o.label)
+      .map(o => `<option ${o.label === cur ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+  };
+
+  $('#lAddOpt').onclick = () => { opts.push({ label: '', extra_body: {} }); renderOpts(); };
+  $('#lPresets').onclick = () => {
+    opts = PRESETS.map(x => ({ label: x.label, extra_body: { ...x.extra_body } }));
+    renderOpts();
+    toast('已套用预设，可继续改');
+  };
+  renderOpts();
+
   $('#modal').hidden = false;
   $('#lClose').onclick = () => { $('#modal').hidden = true; };
   $('#lSave').onclick = async () => {
+    for (const o of opts) {
+      if (!o.label) { toast('每个档位都要填名字', true); return; }
+    }
     const body = {
       id: p.id || '', name: $('#lName').value.trim(),
       base_url: $('#lURL').value.trim(), model: $('#lModel').value.trim(),
       protocol: $('#lProto').value, token: $('#lToken').value,
+      thinking_options: JSON.stringify(opts.filter(o => o.label)),
+      default_thinking: $('#lDefault').value,
     };
     if (!body.name || !body.base_url || !body.model) {
       toast('名称、Base URL、模型都是必填的', true); return;
@@ -999,7 +1111,136 @@ function llmForm(p, onDone) {
   };
 }
 
-/* ==================== 启动 ==================== */
+function ruleSetForm(r, onDone, preset) {
+  r = r || {};
+  const src = preset || {};
+  $('#modalBody').innerHTML = `
+    <h2>${r.id ? '编辑规则' : '新增规则'}</h2>
+    <div class="hint">一条规则 = 一个作用范围 + 一段条目。可被多个项目同时选用。</div>
 
-window.addEventListener('hashchange', route);
-route();
+    <label>名称 <span class="req">*</span></label>
+    <input id="rName" value="${esc(r.name || src.name || '')}" placeholder="Java 团队强制规范">
+
+    <label>作用范围 <span class="req">*</span></label>
+    <input id="rGlob" list="globPresets" value="${esc(r.path_glob || src.path_glob || '')}" placeholder="**/*.java">
+    <datalist id="globPresets">
+      <option value="**/*.java"></option>
+      <option value="**/*.{py,pyi,ipynb}"></option>
+      <option value="**/*.go"></option>
+      <option value="**/*.{ts,js,tsx,jsx}"></option>
+      <option value="**/*{mapper,dao}*.xml"></option>
+      <option value="**/pom.xml"></option>
+      <option value="**/*.sql"></option>
+      <option value=".github/workflows/**/*.{yaml,yml}"></option>
+    </datalist>
+    <div class="hint">glob 相对仓库根。留空等于 <code>**/*</code>（所有文件）。</div>
+
+    <label>规则内容 <span class="req">*</span></label>
+    <textarea id="rContent" style="min-height:170px" placeholder="#### 团队强制
+- Service 层禁止拼 SQL，一律走 MyBatis Mapper
+- DTO 禁止直接返回实体类
+- 新增文案必须走 i18n 词条，禁止硬编码中文">${esc(r.content || src.content || '')}</textarea>
+    <div class="hint">Markdown。会拼进 ocr 的 Review Checklist 段。</div>
+
+    <div class="grid2">
+      <div><label>与内置规则的关系</label>
+        <select id="rMerge">
+          <option value="1" ${(r.merge_system_rule === false ? '' : 'selected')}>叠加在内置规则之上（推荐）</option>
+          <option value="0" ${(r.merge_system_rule === false ? 'selected' : '')}>替换内置规则</option>
+        </select>
+      </div>
+      <div><label>状态</label>
+        <select id="rEnabled">
+          <option value="1" ${(r.enabled === false ? '' : 'selected')}>启用</option>
+          <option value="0" ${(r.enabled === false ? 'selected' : '')}>停用</option>
+        </select>
+      </div>
+    </div>
+    <div class="hint">选「替换」会关掉该范围内的内置检查项，除非你明确要用自己的一套替代，否则保持「叠加」。</div>
+
+    <label>备注</label>
+    <input id="rNote" value="${esc(r.note || '')}" placeholder="可选">
+
+    <div class="row-actions">
+      <button class="primary" id="rSave">保存</button>
+      <button class="ghost" id="rClose">取消</button>
+    </div>`;
+
+  $('#modal').hidden = false;
+  $('#rClose').onclick = () => { $('#modal').hidden = true; };
+  $('#rSave').onclick = async () => {
+    const body = {
+      id: r.id || '',
+      name: $('#rName').value.trim(),
+      path_glob: $('#rGlob').value.trim(),
+      content: $('#rContent').value,
+      merge_system_rule: $('#rMerge').value === '1',
+      enabled: $('#rEnabled').value === '1',
+      note: $('#rNote').value.trim(),
+    };
+    if (!body.name) { toast('名称必填', true); return; }
+    if (!body.content.trim()) { toast('规则内容不能为空', true); return; }
+    try {
+      await api('/rule-sets', { method: 'POST', body: JSON.stringify(body) });
+      $('#modal').hidden = true;
+      toast('已保存');
+      onDone && onDone();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+async function builtinRulesModal(ruleSets, onDone) {
+  $('#modalBody').innerHTML = '<h2>内置默认规则</h2><div class="hint">正在枚举……</div>';
+  $('#modal').hidden = false;
+  let data;
+  try {
+    data = await api('/rules/builtin');
+  } catch (e) {
+    $('#modalBody').innerHTML = `<h2>内置默认规则</h2>
+      <div class="warn">读取失败：${esc(e.message)}</div>
+      <div class="row-actions"><button class="ghost" id="bClose">关闭</button></div>`;
+    $('#bClose').onclick = () => { $('#modal').hidden = true; };
+    return;
+  }
+
+  $('#modalBody').innerHTML = `
+    <h2>内置默认规则 <span class="muted" style="font-size:13px">${data.count} 条</span></h2>
+    <div class="hint">这些是 ocr 自带的，按文件路径自动匹配，只读。
+      想在自己的规范里改某一条，点「以此为底新建」。</div>
+    <input id="bFilter" placeholder="按 pattern 过滤，如 java / go / mapper" style="margin:12px 0">
+    <div id="bList" style="max-height:52vh;overflow:auto"></div>
+    <div class="row-actions"><button class="ghost" id="bClose">关闭</button></div>`;
+
+  const render = (kw) => {
+    const list = data.rules.filter(r =>
+      !kw || r.pattern.toLowerCase().includes(kw.toLowerCase()));
+    $('#bList').innerHTML = list.length === 0
+      ? '<div class="empty">没有匹配的规则</div>'
+      : list.map((r, i) => `
+        <div class="finding" style="margin-bottom:8px">
+          <div class="head">
+            <span class="path">${esc(r.pattern)}</span>
+            <span class="muted" style="font-size:11.5px">${esc(r.sample)}</span>
+            <button class="sm ghost" data-copy="${i}" style="margin-left:auto">以此为底新建</button>
+          </div>
+          <details><summary>展开规则正文（${r.content.length} 字）</summary>
+            <pre>${esc(r.content)}</pre>
+          </details>
+        </div>`).join('');
+    $('#bList').querySelectorAll('[data-copy]').forEach(btn => {
+      btn.onclick = () => {
+        const r = list[Number(btn.dataset.copy)];
+        $('#modal').hidden = true;
+        ruleSetForm(null, onDone, {
+          name: '自定义 · ' + r.pattern,
+          path_glob: r.pattern,
+          content: r.content,
+        });
+      };
+    });
+  };
+  render('');
+  $('#bFilter').oninput = (e) => render(e.target.value.trim());
+  $('#bClose').onclick = () => { $('#modal').hidden = true; };
+}
+

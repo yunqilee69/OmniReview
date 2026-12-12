@@ -69,6 +69,10 @@ func (s *Store) migrate() error {
 	alters := []struct{ table, column, ddl string }{
 		{"review_task", "background", "ALTER TABLE review_task ADD COLUMN background TEXT NOT NULL DEFAULT ''"},
 		{"project", "rules_json", "ALTER TABLE project ADD COLUMN rules_json TEXT NOT NULL DEFAULT ''"},
+		{"project", "rule_set_ids", "ALTER TABLE project ADD COLUMN rule_set_ids TEXT NOT NULL DEFAULT '[]'"},
+		{"project", "thinking", "ALTER TABLE project ADD COLUMN thinking TEXT NOT NULL DEFAULT ''"},
+		{"llm_profile", "thinking_options", "ALTER TABLE llm_profile ADD COLUMN thinking_options TEXT NOT NULL DEFAULT '[]'"},
+		{"llm_profile", "default_thinking", "ALTER TABLE llm_profile ADD COLUMN default_thinking TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range alters {
 		has, err := s.hasColumn(a.table, a.column)
@@ -116,23 +120,27 @@ func (s *Store) UpsertLLMProfile(ctx context.Context, p *LLMProfile) error {
 	}
 	p.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO llm_profile(id,name,base_url,model,protocol,token_enc,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?)
+		INSERT INTO llm_profile(id,name,base_url,model,protocol,token_enc,thinking_options,default_thinking,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, base_url=excluded.base_url, model=excluded.model,
 			protocol=excluded.protocol,
 			token_enc=CASE WHEN excluded.token_enc='' THEN llm_profile.token_enc ELSE excluded.token_enc END,
+			thinking_options=excluded.thinking_options,
+			default_thinking=excluded.default_thinking,
 			updated_at=excluded.updated_at`,
-		p.ID, p.Name, p.BaseURL, p.Model, p.Protocol, p.TokenEnc, p.CreatedAt, p.UpdatedAt)
+		p.ID, p.Name, p.BaseURL, p.Model, p.Protocol, p.TokenEnc,
+		orEmpty(p.ThinkingOptions, "[]"), p.DefaultThinking, p.CreatedAt, p.UpdatedAt)
 	return err
 }
 
 func (s *Store) GetLLMProfile(ctx context.Context, id string) (*LLMProfile, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id,name,base_url,model,protocol,token_enc,created_at,updated_at
+		SELECT id,name,base_url,model,protocol,token_enc,thinking_options,default_thinking,created_at,updated_at
 		FROM llm_profile WHERE id=?`, id)
 	var p LLMProfile
-	if err := row.Scan(&p.ID, &p.Name, &p.BaseURL, &p.Model, &p.Protocol, &p.TokenEnc, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.BaseURL, &p.Model, &p.Protocol, &p.TokenEnc,
+		&p.ThinkingOptions, &p.DefaultThinking, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -144,7 +152,7 @@ func (s *Store) GetLLMProfile(ctx context.Context, id string) (*LLMProfile, erro
 
 func (s *Store) ListLLMProfiles(ctx context.Context) ([]LLMProfile, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id,name,base_url,model,protocol,token_enc,created_at,updated_at
+		SELECT id,name,base_url,model,protocol,token_enc,thinking_options,default_thinking,created_at,updated_at
 		FROM llm_profile ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -153,7 +161,8 @@ func (s *Store) ListLLMProfiles(ctx context.Context) ([]LLMProfile, error) {
 	var out []LLMProfile
 	for rows.Next() {
 		var p LLMProfile
-		if err := rows.Scan(&p.ID, &p.Name, &p.BaseURL, &p.Model, &p.Protocol, &p.TokenEnc, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.BaseURL, &p.Model, &p.Protocol, &p.TokenEnc,
+			&p.ThinkingOptions, &p.DefaultThinking, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		p.HasToken = p.TokenEnc != ""
@@ -166,7 +175,7 @@ func (s *Store) ListLLMProfiles(ctx context.Context) ([]LLMProfile, error) {
 
 const projectCols = `id,name,provider,repo_full_name,repo_url,default_branch,enabled,
 	access_token_enc,llm_profile_id,effort,concurrency,timeout_min,max_tokens_budget,
-	rules_json,rule_path,exclude,report_severity,notify_severity,dispatch_json,auto_fix,
+	rules_json,rule_set_ids,thinking,rule_path,exclude,report_severity,notify_severity,dispatch_json,auto_fix,
 	max_fix_rounds,created_at,updated_at`
 
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
@@ -174,7 +183,8 @@ func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var enabled, autoFix int
 	if err := sc.Scan(&p.ID, &p.Name, &p.Provider, &p.RepoFullName, &p.RepoURL,
 		&p.DefaultBranch, &enabled, &p.AccessTokenEnc, &p.LLMProfileID, &p.Effort,
-		&p.Concurrency, &p.TimeoutMin, &p.MaxTokensBudget, &p.RulesJSON, &p.RulePath, &p.Exclude,
+		&p.Concurrency, &p.TimeoutMin, &p.MaxTokensBudget, &p.RulesJSON,
+		&p.RuleSetIDs, &p.Thinking, &p.RulePath, &p.Exclude,
 		&p.ReportSeverity, &p.NotifySeverity, &p.DispatchJSON, &autoFix,
 		&p.MaxFixRounds, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
@@ -196,7 +206,7 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO project(`+projectCols+`)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, provider=excluded.provider,
 			repo_full_name=excluded.repo_full_name, repo_url=excluded.repo_url,
@@ -206,13 +216,15 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 			concurrency=excluded.concurrency, timeout_min=excluded.timeout_min,
 			max_tokens_budget=excluded.max_tokens_budget, rule_path=excluded.rule_path,
 			rules_json=excluded.rules_json,
+			rule_set_ids=excluded.rule_set_ids, thinking=excluded.thinking,
 			exclude=excluded.exclude, report_severity=excluded.report_severity,
 			notify_severity=excluded.notify_severity, dispatch_json=excluded.dispatch_json,
 			auto_fix=excluded.auto_fix, max_fix_rounds=excluded.max_fix_rounds,
 			updated_at=excluded.updated_at`,
 		p.ID, p.Name, p.Provider, p.RepoFullName, p.RepoURL, p.DefaultBranch,
 		b2i(p.Enabled), p.AccessTokenEnc, p.LLMProfileID, p.Effort, p.Concurrency,
-		p.TimeoutMin, p.MaxTokensBudget, p.RulesJSON, p.RulePath, p.Exclude, p.ReportSeverity,
+		p.TimeoutMin, p.MaxTokensBudget, p.RulesJSON, p.RuleSetIDs, p.Thinking,
+		p.RulePath, p.Exclude, p.ReportSeverity,
 		p.NotifySeverity, p.DispatchJSON, b2i(p.AutoFix), p.MaxFixRounds,
 		p.CreatedAt, p.UpdatedAt)
 	return err
@@ -710,6 +722,13 @@ func (s *Store) UpsertPRState(ctx context.Context, st *PRState) error {
 }
 
 // ---------- helpers ----------
+
+func orEmpty(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
 
 func b2i(b bool) int {
 	if b {

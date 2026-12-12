@@ -10,8 +10,27 @@ CREATE TABLE IF NOT EXISTS llm_profile (
     -- openai | anthropic
     protocol    TEXT NOT NULL DEFAULT 'openai',
     token_enc   TEXT NOT NULL DEFAULT '',
+    -- 该模型的思考强度档位：[{"label":"高","extra_body":{"reasoning_effort":"high"}}]
+    thinking_options TEXT NOT NULL DEFAULT '[]',
+    default_thinking TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
+);
+
+-- 规则库：全局维护、项目选用。这样「Java 一套规范」能复用到多个项目。
+CREATE TABLE IF NOT EXISTS rule_set (
+    id                TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    -- 作用范围 glob，相对仓库根；空串表示全部文件
+    path_glob         TEXT NOT NULL DEFAULT '',
+    -- Markdown 规则正文，会拼进 <user_task> 的 Review Checklist
+    content           TEXT NOT NULL DEFAULT '',
+    -- 1=与内置规则叠加（默认）  0=替换内置规则
+    merge_system_rule INTEGER NOT NULL DEFAULT 1,
+    enabled           INTEGER NOT NULL DEFAULT 1,
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS project (
@@ -34,6 +53,10 @@ CREATE TABLE IF NOT EXISTS project (
     -- 面板里直接编辑的项目级规则（.opencodereview/rule.json 的内容）。
     -- 非空时由 worker 落成临时文件传给 ocr --rule，优先级高于仓库内的 rule.json。
     rules_json          TEXT NOT NULL DEFAULT '',
+    -- 选用的规则库条目 id（JSON 数组），决定 --rule 内容
+    rule_set_ids        TEXT NOT NULL DEFAULT '[]',
+    -- 本次审查采用的思考强度档位名；空 = 用模型配置的默认档位
+    thinking            TEXT NOT NULL DEFAULT '',
     exclude             TEXT NOT NULL DEFAULT '',
 
     -- 门禁：>= report_severity 才回写行级评论，>= notify_severity 才发通知

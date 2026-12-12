@@ -66,6 +66,13 @@ func (s *Server) Router() http.Handler {
 		r.Get("/llm-profiles", s.handleListLLM)
 		r.Post("/llm-profiles", s.handleUpsertLLM)
 
+		// 规则库：全局维护，项目选用
+		r.Get("/rule-sets", s.handleListRuleSets)
+		r.Post("/rule-sets", s.handleUpsertRuleSet)
+		r.Delete("/rule-sets/{id}", s.handleDeleteRuleSet)
+		r.Get("/rules/builtin", s.handleListBuiltinRules)
+		r.Get("/projects/{id}/rules/preview", s.handlePreviewRules)
+
 		r.Get("/settings", s.handleGetSettings)
 		r.Post("/settings", s.handleUpdateSettings)
 
@@ -190,6 +197,8 @@ type projectReq struct {
 	TimeoutMin      int    `json:"timeout_min"`
 	MaxTokensBudget int    `json:"max_tokens_budget"`
 	RulesJSON       string `json:"rules_json"`
+	RuleSetIDs      string `json:"rule_set_ids"`
+	Thinking        string `json:"thinking"`
 	RulePath        string `json:"rule_path"`
 	Exclude         string `json:"exclude"`
 	ReportSeverity  string `json:"report_severity"`
@@ -227,6 +236,8 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		TimeoutMin:      defaultInt(req.TimeoutMin, s.settingInt(r, store.SetDefaultTimeout, 15)),
 		MaxTokensBudget: req.MaxTokensBudget,
 		RulesJSON:       normalizedRules,
+		RuleSetIDs:      orDefault(strings.TrimSpace(req.RuleSetIDs), "[]"),
+		Thinking:        strings.TrimSpace(req.Thinking),
 		RulePath:        req.RulePath, Exclude: req.Exclude,
 		ReportSeverity: orDefault(req.ReportSeverity, "high"),
 		NotifySeverity: orDefault(req.NotifySeverity, "high"),
@@ -300,6 +311,9 @@ type llmReq struct {
 	Model    string `json:"model"`
 	Protocol string `json:"protocol"`
 	Token    string `json:"token"`
+	// 思考强度档位（JSON 字符串）：[{"label":"高","extra_body":{"reasoning_effort":"high"}}]
+	ThinkingOptions string `json:"thinking_options"`
+	DefaultThinking string `json:"default_thinking"`
 }
 
 func (s *Server) handleUpsertLLM(w http.ResponseWriter, r *http.Request) {
@@ -312,8 +326,34 @@ func (s *Server) handleUpsertLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name / base_url / model 必填")
 		return
 	}
+	opts, oerr := ocr.ParseThinkingOptions(req.ThinkingOptions)
+	if oerr != nil {
+		writeErr(w, http.StatusBadRequest, oerr.Error())
+		return
+	}
+	// 默认档位必须存在于档位列表里，否则运行时永远报错
+	if req.DefaultThinking != "" && len(opts) > 0 {
+		found := false
+		for _, o := range opts {
+			if o.Label == req.DefaultThinking {
+				found = true
+			}
+		}
+		if !found {
+			writeErr(w, http.StatusBadRequest,
+				"默认思考强度 "+req.DefaultThinking+" 不在档位列表里")
+			return
+		}
+	}
+	normOpts := "[]"
+	if len(opts) > 0 {
+		if b, jerr := json.Marshal(opts); jerr == nil {
+			normOpts = string(b)
+		}
+	}
 	p := &store.LLMProfile{ID: req.ID, Name: req.Name, BaseURL: req.BaseURL,
-		Model: req.Model, Protocol: orDefault(req.Protocol, "openai")}
+		Model: req.Model, Protocol: orDefault(req.Protocol, "openai"),
+		ThinkingOptions: normOpts, DefaultThinking: req.DefaultThinking}
 	if p.ID == "" {
 		p.ID = review.NewID("llm_")
 	}

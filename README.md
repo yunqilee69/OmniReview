@@ -127,33 +127,56 @@ app.ts      → **/*.{ts,js,tsx,jsx,...}  rule_docs/ts_js_tsx_jsx.md
 
 一个 Java 仓库里混着 Java + MyBatis XML + SQL + workflow yml 时，**同一次审查会同时应用 4 套不同清单**。这比「一个项目一套规则」更准确，所以 Python / Java / Go 三个项目不需要任何配置差异。
 
-### 项目级规则
+### 项目级规则：规则库 + 项目选用
 
-只写本项目的特殊规范，格式：
+语言规则自动生效，**项目特殊规范**则是两层：
 
-```jsonc
-{
-  "rules": [
-    {
-      "path": "**/*.java",              // glob，相对仓库根
-      "rule": "#### 团队强制\n- Service 层禁止拼 SQL，必须走 Mapper",
-      "merge_system_rule": true          // true=叠加内置；false=替换内置
-    }
-  ]
-}
+```
+配置页 → 规则库（全局维护）        ← 一条规则 = 一个 glob + 一段 Markdown 条目
+        ↓
+项目 → 勾选要用的规则             ← 多对多，同一套规范可被多个项目复用
 ```
 
-两个入口，**建议二选一**：
+这样「Java 团队规范」写一次，多个 Java 项目都能勾上；改规则只改一处。
 
-| 入口 | 适用 | 注意 |
-|---|---|---|
-| 仓库内 `<repo>/.opencodereview/rule.json` | 首选。随代码走、可 review、可版本化 | 需要能改仓库 |
-| 面板 → 项目 → 项目级审查规则 | 没权限改仓库，或想临时加严 | **会把仓库那份盖掉** |
+规则库条目字段：
 
-> 实测优先级：`--rule`（面板）> 项目 `.opencodereview/rule.json` > 全局 `~/.opencodereview/rule.json` > 内置。
-> 面板一旦配了规则，worker 就会传 `--rule`，仓库内的 rule.json 随之失效。留空才会回落到仓库。
+| 字段 | 说明 |
+|---|---|
+| `name` | 名称 |
+| `path_glob` | 作用范围，相对仓库根，如 `**/*.java`；留空等于 `**/*` |
+| `content` | Markdown 规则条目，会拼进 `<user_task>` 的 Review Checklist |
+| `merge_system_rule` | `true` 叠加在内置规则之上（默认）；`false` 替换内置 |
+| `enabled` | 停用后不进合并结果，但保留定义 |
 
-`merge_system_rule` 缺省按 `true` 处理——设成 `false` 会替换掉内置 70 份规则积累的检查项，几乎总是意外。
+配置页还有「查看内置默认规则」：枚举 ocr 自带的 67 条规则（pattern + 完整正文），
+可以点「以此为底新建」把某条内置规则复制成自己的一份再改。
+
+两个入口的取舍不变：**仓库 `.opencodereview/rule.json`** 适合随代码走的规范；
+**规则库**适合没权限改仓库、或一份规范要多项目共用的情况。项目一旦勾了规则库，
+worker 就会传 `--rule`，仓库那份随之失效（`Custom > Project > Global > Built-in`）。
+
+### 思考强度
+
+模型配置里可以定义多个**思考强度档位**，每档是一段原样合并进请求体的参数：
+
+```jsonc
+[
+  {"label": "关闭", "extra_body": {"reasoning_effort": "none"}},
+  {"label": "高",   "extra_body": {"reasoning_effort": "high", "top_k": 5}}
+]
+```
+
+不同提供商开关不同，所以做成「名字 + 任意 body 片段」而不是硬编码 low/medium/high：
+OpenAI 兼容端点用 `reasoning_effort`，Anthropic 用 `thinking`。配置页有一键套用
+OpenAI 四档预设。项目里选「模型 + 思考强度」，未选档位时用模型的默认档位。
+
+> **实现要点**：`extra_body` 只能经 `<OCR_HOME>/config.json` 注入。实测一旦设了
+> `OCR_LLM_*` 环境变量，整个 `llm` 配置块会被短路，`extra_body` 就不再生效。
+> 所以本项目不用 `OCR_LLM_*`，而是给**每个项目一个专属 OCR_HOME**
+> （`data/ocr-home/<projectID>/`），把端点、token、模型、思考强度一起写进那里的
+> `config.json`（0600）。顺带还带来两个好处：会话按项目隔离（`--resume` 不会串项目），
+> 不同项目可以用不同模型和档位。
 
 ### 一个必须防的坑
 
