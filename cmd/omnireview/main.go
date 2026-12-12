@@ -176,6 +176,11 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// 看门狗：worker 被 SIGKILL 时任务会停在 running，只有常驻的 serve 能收拾
+	jan := &api.Janitor{Store: st, Log: log,
+		StaleAfter: cfg.Worker.StaleAfter, OfflineGrace: 3 * time.Minute}
+	go jan.Run(ctx)
+
 	go func() {
 		log.Info("serve 启动", "addr", cfg.Server.Addr, "db", cfg.DBPath)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -213,8 +218,10 @@ func runWorker(args []string) error {
 	dsp := &dispatch.Dispatcher{Store: st, Box: box, Log: log,
 		GitHubAPIBase: cfg.GitHub.APIBase}
 
+	host, _ := os.Hostname()
 	w := &worker.Worker{
-		Store: st, Engine: engine, Dispatcher: dsp, Log: log,
+		InstanceID: fmt.Sprintf("%s-%d", host, os.Getpid()),
+		Store:      st, Engine: engine, Dispatcher: dsp, Log: log,
 		PollInterval: cfg.Worker.PollInterval,
 		StaleAfter:   cfg.Worker.StaleAfter,
 	}

@@ -33,19 +33,23 @@ type Engine struct {
 func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, error) {
 	log := e.Log.With("task", task.ID, "project", task.ProjectID)
 
+	// 落库用独立 context：中断/超时后 ctx 已取消，若继续用它写数据库，
+	// 任务状态就永远停在 running。这是最容易被忽略的一致性坑。
+	dbCtx := context.WithoutCancel(ctx)
+
 	proj, err := e.Store.GetProject(ctx, task.ProjectID)
 	if err != nil {
-		return e.fail(ctx, task, "加载项目失败: "+err.Error())
+		return e.fail(dbCtx, task, "加载项目失败: "+err.Error())
 	}
 
 	// 用户可能在排队期间就点了中断
 	if task.CancelRequested {
-		return e.finishCanceled(ctx, task, "任务在开始前被取消")
+		return e.finishCanceled(dbCtx, task, "任务在开始前被取消")
 	}
 
 	repoToken, err := e.box().Open(proj.AccessTokenEnc)
 	if err != nil {
-		return e.fail(ctx, task, "仓库凭据解密失败: "+err.Error())
+		return e.fail(dbCtx, task, "仓库凭据解密失败: "+err.Error())
 	}
 
 	// 模型端点、token、思考强度全部写进「本项目专属」的 OCR_HOME/config.json。
@@ -58,15 +62,15 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 	if proj.LLMProfileID != "" {
 		prof, perr := e.Store.GetLLMProfile(ctx, proj.LLMProfileID)
 		if perr != nil {
-			return e.fail(ctx, task, "加载模型配置失败: "+perr.Error())
+			return e.fail(dbCtx, task, "加载模型配置失败: "+perr.Error())
 		}
 		token, terr := e.box().Open(prof.TokenEnc)
 		if terr != nil {
-			return e.fail(ctx, task, "模型凭据解密失败: "+terr.Error())
+			return e.fail(dbCtx, task, "模型凭据解密失败: "+terr.Error())
 		}
 		extra, xerr := resolveThinking(prof, proj.Thinking)
 		if xerr != nil {
-			return e.fail(ctx, task, xerr.Error())
+			return e.fail(dbCtx, task, xerr.Error())
 		}
 		llmCfg = ocr.LLMConfig{
 			URL: prof.BaseURL, AuthToken: token, Model: prof.Model,
@@ -74,7 +78,7 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		}
 	}
 	if err := ocr.WriteHomeConfig(home, llmCfg); err != nil {
-		return e.fail(ctx, task, "写入模型配置失败: "+err.Error())
+		return e.fail(dbCtx, task, "写入模型配置失败: "+err.Error())
 	}
 
 	baseRef := task.BaseRef
@@ -96,13 +100,13 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 
 	dir, err := e.Repos.Ensure(ctx, proj.RepoURL, cred, refs...)
 	if err != nil {
-		return e.fail(ctx, task, "准备仓库失败: "+err.Error())
+		return e.fail(dbCtx, task, "准备仓库失败: "+err.Error())
 	}
 
 	// 规则：选用的规则库条目 → 合成一份 rule.json → 临时文件传给 ocr
 	rulePath, cleanupRules, rerr := e.composeRules(ctx, proj)
 	if rerr != nil {
-		return e.fail(ctx, task, rerr.Error())
+		return e.fail(dbCtx, task, rerr.Error())
 	}
 	defer cleanupRules()
 
@@ -137,26 +141,26 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		headSHA := task.HeadSHA
 		if headSHA == "" {
 			if headRef == "" {
-				return e.fail(ctx, task, "PR 审查缺少 head 分支或 head_sha")
+				return e.fail(dbCtx, task, "PR 审查缺少 head 分支或 head_sha")
 			}
 			if headSHA, err = resolveRef(headRef); err != nil {
-				return e.fail(ctx, task, "解析 head 提交失败: "+err.Error())
+				return e.fail(dbCtx, task, "解析 head 提交失败: "+err.Error())
 			}
 		}
 		baseSHA := task.BaseSHA
 		if baseSHA == "" {
 			if baseSHA, err = resolveRef(baseRef); err != nil {
-				return e.fail(ctx, task, "解析 base 提交失败: "+err.Error())
+				return e.fail(dbCtx, task, "解析 base 提交失败: "+err.Error())
 			}
 		}
 		if mergeBase == "" {
 			if mergeBase, err = ocr.MergeBase(ctx, dir, baseSHA, headSHA); err != nil {
-				return e.fail(ctx, task, "计算 merge-base 失败: "+err.Error())
+				return e.fail(dbCtx, task, "计算 merge-base 失败: "+err.Error())
 			}
 		}
 		if n, derr := ocr.DiffStat(ctx, dir, mergeBase, headSHA); derr == nil && n == 0 {
 			// 没有改动就别烧 token
-			return e.finishSkipped(ctx, task, mergeBase, "merge-base..head 之间没有可审改动")
+			return e.finishSkipped(dbCtx, task, mergeBase, "merge-base..head 之间没有可审改动")
 		}
 		spec.Mode = ocr.ModeRange
 		spec.From = mergeBase
@@ -174,23 +178,23 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		case headRef != "":
 			headSHA, herr := resolveRef(headRef)
 			if herr != nil {
-				return e.fail(ctx, task, "解析分支 "+headRef+" 失败: "+herr.Error())
+				return e.fail(dbCtx, task, "解析分支 "+headRef+" 失败: "+herr.Error())
 			}
 			baseSHA, berr := resolveRef(baseRef)
 			if berr != nil {
-				return e.fail(ctx, task, "解析基线 "+baseRef+" 失败: "+berr.Error())
+				return e.fail(dbCtx, task, "解析基线 "+baseRef+" 失败: "+berr.Error())
 			}
 			if mergeBase == "" {
 				if mergeBase, err = ocr.MergeBase(ctx, dir, baseSHA, headSHA); err != nil {
-					return e.fail(ctx, task, "计算 merge-base 失败: "+err.Error())
+					return e.fail(dbCtx, task, "计算 merge-base 失败: "+err.Error())
 				}
 			}
 			if mergeBase == headSHA {
-				return e.finishSkipped(ctx, task, mergeBase,
+				return e.finishSkipped(dbCtx, task, mergeBase,
 					"分支 "+headRef+" 与基线 "+baseRef+" 没有差异")
 			}
 			if n, derr := ocr.DiffStat(ctx, dir, mergeBase, headSHA); derr == nil && n == 0 {
-				return e.finishSkipped(ctx, task, mergeBase, "该范围没有可审改动")
+				return e.finishSkipped(dbCtx, task, mergeBase, "该范围没有可审改动")
 			}
 			spec.Mode = ocr.ModeRange
 			spec.From = mergeBase
@@ -217,7 +221,12 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 
 	out, runErr := runner.Run(runCtx, spec)
 	if runErr != nil && out == nil {
-		return e.fail(ctx, task, runErr.Error())
+		if runCtx.Err() != nil {
+			// 被中断（worker 关闭 / 超时）而不是环境故障：
+			// 标成 canceled，由 worker 决定立即重排而不是退避等待
+			return e.finishCanceled(dbCtx, task, "执行被中断: "+runErr.Error())
+		}
+		return e.fail(dbCtx, task, runErr.Error())
 	}
 
 	fin := store.TaskFinish{
@@ -250,9 +259,9 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 			fin.Message = "审查被中断"
 		}
 		if fin.ResultJSON != "" {
-			_ = e.persistFindings(ctx, task.ID, out.Result)
+			_ = e.persistFindings(dbCtx, task.ID, out.Result)
 		}
-		return e.finish(ctx, task, fin)
+		return e.finish(dbCtx, task, fin)
 	case runErr != nil:
 		fin.Status = store.TaskFailed
 		fin.Error = runErr.Error()
@@ -262,15 +271,15 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 			}
 		}
 		if fin.ResultJSON != "" && out.Result != nil {
-			_ = e.persistFindings(ctx, task.ID, out.Result)
+			_ = e.persistFindings(dbCtx, task.ID, out.Result)
 		}
-		return e.settle(ctx, task, fin, out.Result, false, false)
+		return e.settle(dbCtx, task, fin, out.Result, false, false)
 	case out.Result != nil && out.Result.Status == ocr.StatusSkipped:
 		fin.Status = store.TaskCompleted
-		return e.finish(ctx, task, fin)
+		return e.finish(dbCtx, task, fin)
 	case out.Result != nil && out.Result.Status == ocr.StatusComplete:
 		fin.Status = store.TaskCompleted
-		return e.finish(ctx, task, fin)
+		return e.finish(dbCtx, task, fin)
 	default:
 		fin.Status = store.TaskFailed
 		if fin.Error == "" {
@@ -282,9 +291,9 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 			}
 		}
 		if out.Result != nil {
-			_ = e.persistFindings(ctx, task.ID, out.Result)
+			_ = e.persistFindings(dbCtx, task.ID, out.Result)
 		}
-		return e.settle(ctx, task, fin, out.Result, false, false)
+		return e.settle(dbCtx, task, fin, out.Result, false, false)
 	}
 }
 

@@ -47,6 +47,7 @@ func (s *Server) Router() http.Handler {
 	r.Use(middleware.Recoverer)
 
 	r.Get("/api/health", s.handleHealth)
+	r.Get("/api/status", s.handleStatus)
 
 	// 入站 webhook（单独验签，不走 admin token）
 	r.Post("/webhook/github", s.handleGitHubWebhook)

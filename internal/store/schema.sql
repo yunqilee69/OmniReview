@@ -190,3 +190,13 @@ CREATE TABLE IF NOT EXISTS setting (
     value      TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+
+-- worker 心跳：面板要能回答「为什么任务一直排队」。
+-- 一个镜像两个进程，serve 自己看不到 worker 是否活着，只能靠心跳。
+CREATE TABLE IF NOT EXISTS worker_heartbeat (
+    id         TEXT PRIMARY KEY,
+    host       TEXT NOT NULL DEFAULT '',
+    pid        INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    last_seen  TEXT NOT NULL
+);

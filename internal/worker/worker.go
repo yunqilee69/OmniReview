@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/yunqilee69/omnireview/internal/dispatch"
@@ -17,6 +18,8 @@ import (
 )
 
 type Worker struct {
+	// InstanceID 标识这个 worker 进程，用于心跳
+	InstanceID   string
 	Store        *store.Store
 	Engine       *review.Engine
 	Dispatcher   *dispatch.Dispatcher
@@ -30,7 +33,14 @@ func (w *Worker) Run(ctx context.Context) error {
 	if w.PollInterval <= 0 {
 		w.PollInterval = 2 * time.Second
 	}
-	w.Log.Info("worker 启动", "poll", w.PollInterval.String())
+	w.Log.Info("worker 启动", "poll", w.PollInterval.String(), "instance", w.InstanceID)
+
+	// 心跳：serve 与 worker 是两个进程，面板要能回答「为什么任务一直排队」，
+	// 唯一的办法是让 worker 定期告诉我它还活着。
+	hbCtx, hbCancel := context.WithCancel(ctx)
+	defer hbCancel()
+	go w.heartbeatLoop(hbCtx)
+	// 退出时**不删**心跳：留着过期记录，面板才能说「已离线」而不是「从未启动过」。
 
 	// 启动时先做一次崩溃恢复
 	w.requeueStale(ctx)
@@ -70,6 +80,27 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+// heartbeatLoop 每 5 秒更新一次心跳。面板以 30 秒为离线判定阈值。
+func (w *Worker) heartbeatLoop(ctx context.Context) {
+	host, _ := os.Hostname()
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	beat := func() {
+		if err := w.Store.UpsertHeartbeat(ctx, w.InstanceID, host, os.Getpid()); err != nil {
+			w.Log.Warn("心跳写入失败", "err", err)
+		}
+	}
+	beat()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			beat()
+		}
+	}
+}
+
 func (w *Worker) requeueStale(ctx context.Context) {
 	if w.StaleAfter <= 0 {
 		return
@@ -99,6 +130,18 @@ func (w *Worker) runOne(ctx context.Context, task *store.Task) {
 	}
 	log.Info("审查结束", "status", result.Status, "findings", result.CommentsCount,
 		"ms", time.Since(start).Milliseconds())
+
+	// worker 关闭导致的中断不等于用户取消：放回队列，别让任务停在 canceled 里
+	// 等人工处理（更糟的是停在 running 里等 2 小时的 stale 判定）。
+	if result.Status == store.TaskCanceled && !result.CancelRequested && ctx.Err() != nil {
+		if rerr := w.Store.ScheduleRetry(context.Background(), result.ID,
+			result.Attempt, time.Now(), "worker 关闭导致中断，已重新排队"); rerr != nil {
+			log.Error("重新排队失败", "err", rerr)
+		} else {
+			log.Info("worker 关闭，任务已放回队列", "task", result.ID)
+		}
+		return
+	}
 
 	// 失败也要分发：用户需要知道「审查挂了」，而不是安静地什么都不发生。
 	if err := w.Dispatcher.Dispatch(ctx, result.ID); err != nil {
