@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS project (
     -- 第二期：自动修复
     auto_fix            INTEGER NOT NULL DEFAULT 0,
     max_fix_rounds      INTEGER NOT NULL DEFAULT 2,
+    -- 同一任务最多自动重试几次（0=不重试）
+    max_attempts        INTEGER NOT NULL DEFAULT 3,
 
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
@@ -97,6 +99,9 @@ CREATE TABLE IF NOT EXISTS review_task (
     -- queued | running | completed | failed | canceled
     status            TEXT NOT NULL,
     cancel_requested  INTEGER NOT NULL DEFAULT 0,
+    -- 任务级重试：已经跑过几次、下次什么时候重排
+    attempt           INTEGER NOT NULL DEFAULT 0,
+    next_retry_at     TEXT NOT NULL DEFAULT '',
 
     session_id        TEXT NOT NULL DEFAULT '',
     ocr_status        TEXT NOT NULL DEFAULT '',

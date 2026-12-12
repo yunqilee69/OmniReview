@@ -461,7 +461,7 @@ async function viewLogs() {
     <div class="tablecard"><table>
       <thead><tr>
         <th>任务</th><th>项目</th><th>类型</th><th>范围</th><th>状态</th>
-        <th class="num">发现</th><th class="num">tokens</th><th>耗时</th><th>创建</th>
+        <th class="num">发现</th><th class="num">tokens</th><th class="num">重试</th><th>耗时</th><th>创建</th>
       </tr></thead>
       <tbody>${items.map(t => `
         <tr class="clickable" data-task="${esc(t.id)}">
@@ -472,6 +472,7 @@ async function viewLogs() {
           <td>${statusBadge(t.status)}</td>
           <td class="num">${t.comments_count || 0}</td>
           <td class="num">${t.total_tokens || 0}</td>
+          <td class="num">${t.attempt ? t.attempt + '/自动' : '—'}</td>
           <td class="num">${fmtDur(t.elapsed_ms)}</td>
           <td class="muted" title="${esc(fmtTime(t.created_at))}">${esc(fmtAgo(t.created_at))}</td>
         </tr>`).join('')}</tbody>
@@ -727,6 +728,8 @@ async function viewTaskDetail(id) {
       <button class="danger" id="btnCancel" ${canCancel ? '' : 'disabled'}>中断</button>
       <button id="btnResume" ${canResume ? '' : 'disabled'}
         title="${canResume ? '用已有 session 续跑，不重复消耗已完成的文件' : '没有可续跑的 session'}">续跑</button>
+      <button id="btnRetry" ${['failed','canceled','completed'].includes(t.status) ? '' : 'disabled'}
+        title="清零重试计数后重新排队">重试</button>
       <button id="btnRedis" ${['completed', 'failed'].includes(t.status) ? '' : 'disabled'}>重发通知</button>
       <button class="ghost" id="btnRaw">原始 JSON</button>
     </div>
@@ -752,6 +755,8 @@ async function viewTaskDetail(id) {
         ${t.head_sha ? `<tr><th>范围</th>
           <td class="mono">${esc((t.merge_base_sha || t.base_sha).slice(0, 10))} .. ${esc(t.head_sha.slice(0, 10))}</td></tr>` : ''}
         ${t.background ? `<tr><th>补充信息</th><td style="white-space:pre-wrap">${esc(t.background)}</td></tr>` : ''}
+        ${t.attempt ? `<tr><th>已自动重试</th><td>${t.attempt} 次${
+          t.next_retry_at ? ` · 下次 <span class="mono">${esc(fmtTime(t.next_retry_at))}</span>` : ''}</td></tr>` : ''}
         <tr><th>ocr 状态</th><td>${esc(t.ocr_status || '—')}${t.exit_code ? `（退出码 ${t.exit_code}）` : ''}</td></tr>
         <tr><th>session</th><td class="mono">${esc(t.session_id || '—')}</td></tr>
         <tr><th>创建 / 完成</th><td>${esc(fmtTime(t.created_at))} → ${esc(fmtTime(t.finished_at))}</td></tr>
@@ -803,6 +808,12 @@ async function viewTaskDetail(id) {
       toast(r.immediate ? '已立即中断' : '已置中断标记，worker 将在数秒内终止子进程');
       every(1500, () => route());
     } catch (e) { toast(e.message, true); }
+  };
+  $('#btnRetry').onclick = async () => {
+    try { const r = await api(`/tasks/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+      toast(r.resume ? '已重新排队，将复用 session 续跑' : '已重新排队');
+      every(1500, () => route()); }
+    catch (e) { toast(e.message, true); }
   };
   $('#btnResume').onclick = async () => {
     try { await api(`/tasks/${encodeURIComponent(id)}/resume`, { method: 'POST' });
@@ -896,6 +907,9 @@ async function projectForm(p, onDone) {
       <div><label>并发子任务</label><input id="pConc" type="number" value="${p.concurrency || 2}"></div>
       <div><label>超时（分钟）</label><input id="pTimeout" type="number" value="${p.timeout_min || 15}"></div>
     </div>
+    <label>失败自动重试次数 <span class="muted">（0=不重试；重试会复用已完成文件，不重新烧 token）</span></label>
+    <input id="pMaxAttempts" type="number" min="0" max="10"
+           value="${p.max_attempts === undefined ? 3 : p.max_attempts}">
 
     <div class="grid2">
       <div><label>评论门禁（≥此级别才回写行内评论）</label><select id="pReport">
@@ -969,6 +983,7 @@ async function projectForm(p, onDone) {
       effort: $('#pEffort').value,
       concurrency: Number($('#pConc').value) || 2,
       timeout_min: Number($('#pTimeout').value) || 15,
+      max_attempts: Number($('#pMaxAttempts').value),
       max_tokens_budget: Number($('#pBudget').value) || 0,
       report_severity: $('#pReport').value,
       notify_severity: $('#pNotify').value,

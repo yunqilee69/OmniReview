@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/yunqilee69/omnireview/internal/ocr"
@@ -260,7 +261,10 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 				fin.Error = desc
 			}
 		}
-		return e.finish(ctx, task, fin)
+		if fin.ResultJSON != "" && out.Result != nil {
+			_ = e.persistFindings(ctx, task.ID, out.Result)
+		}
+		return e.settle(ctx, task, fin, out.Result, false, false)
 	case out.Result != nil && out.Result.Status == ocr.StatusSkipped:
 		fin.Status = store.TaskCompleted
 		return e.finish(ctx, task, fin)
@@ -277,7 +281,10 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 				}
 			}
 		}
-		return e.finish(ctx, task, fin)
+		if out.Result != nil {
+			_ = e.persistFindings(ctx, task.ID, out.Result)
+		}
+		return e.settle(ctx, task, fin, out.Result, false, false)
 	}
 }
 
@@ -341,13 +348,58 @@ func (e *Engine) finish(ctx context.Context, task *store.Task, f store.TaskFinis
 	return e.Store.GetTask(ctx, task.ID)
 }
 
+// fail 处理「还没拿到 ocr 结果就失败」的情况（准备仓库、解析 ref、写配置等）。
+// 这类多是网络/环境问题，按可重试处理。
 func (e *Engine) fail(ctx context.Context, task *store.Task, msg string) (*store.Task, error) {
 	e.Log.Error("任务失败", "task", task.ID, "error", msg)
-	_ = e.Store.FinishTask(ctx, task.ID, store.TaskFinish{
+	return e.settle(ctx, task, store.TaskFinish{
 		Status: store.TaskFailed, Error: msg,
-	})
-	t, err := e.Store.GetTask(ctx, task.ID)
-	return t, err
+	}, nil, false, true)
+}
+
+// settle 决定一次失败是「重排」还是「就此终结」。
+//
+// ocr 内部已经会重试（5xx/429，指数退避十几秒），但那个窗口太短，
+// 供应商限流常常持续几分钟。这里做任务级重试：稍后整跑一遍，
+// 并靠 session_id 续跑，避免重新烧 token。
+func (e *Engine) settle(ctx context.Context, task *store.Task, fin store.TaskFinish,
+	res *ocr.Result, canceled, infra bool) (*store.Task, error) {
+
+	if fin.Status != store.TaskFailed {
+		if err := e.Store.FinishTask(ctx, task.ID, fin); err != nil {
+			return nil, err
+		}
+		return e.Store.GetTask(ctx, task.ID)
+	}
+
+	maxAttempts := 3
+	if proj, perr := e.Store.GetProject(ctx, task.ProjectID); perr == nil && proj.MaxAttempts >= 0 {
+		maxAttempts = proj.MaxAttempts
+	}
+	d := Classify(res, canceled, infra)
+
+	if d.Retry && task.Attempt+1 < maxAttempts {
+		next := time.Now().Add(BackoffFor(task.Attempt + 1))
+		fin.Error = fmt.Sprintf("%s（第 %d/%d 次失败，将于 %s 自动重试）",
+			fin.Error, task.Attempt+1, maxAttempts, next.Format("15:04:05"))
+		// 续跑关键：保留 session_id 与已得结果，重试不重头烧 token
+		if ferr := e.Store.ScheduleRetry(ctx, task.ID, task.Attempt+1, next, fin.Error); ferr != nil {
+			return nil, ferr
+		}
+		e.Log.Warn("安排自动重试", "task", task.ID, "attempt", task.Attempt+1,
+			"max", maxAttempts, "next", next.Format(time.RFC3339), "reason", d.Reason)
+		return e.Store.GetTask(ctx, task.ID)
+	}
+
+	if d.Retry {
+		fin.Message = strings.TrimSpace(fin.Message + " 已达自动重试上限")
+	} else {
+		fin.Message = strings.TrimSpace(fin.Message + " " + d.Reason)
+	}
+	if err := e.Store.FinishTask(ctx, task.ID, fin); err != nil {
+		return nil, err
+	}
+	return e.Store.GetTask(ctx, task.ID)
 }
 
 func (e *Engine) finishCanceled(ctx context.Context, task *store.Task, msg string) (*store.Task, error) {

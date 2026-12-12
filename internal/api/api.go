@@ -83,6 +83,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/tasks/{id}/result", s.handleTaskResult)
 		r.Post("/tasks/{id}/cancel", s.handleCancelTask)
 		r.Post("/tasks/{id}/resume", s.handleResumeTask)
+		r.Post("/tasks/{id}/retry", s.handleRetryTask)
 		r.Post("/tasks/{id}/redispatch", s.handleRedispatch)
 	})
 
@@ -206,6 +207,7 @@ type projectReq struct {
 	DispatchJSON    string `json:"dispatch_json"`
 	AutoFix         bool   `json:"auto_fix"`
 	MaxFixRounds    int    `json:"max_fix_rounds"`
+	MaxAttempts     *int   `json:"max_attempts"`
 }
 
 func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
@@ -243,11 +245,20 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		NotifySeverity: orDefault(req.NotifySeverity, "high"),
 		DispatchJSON:   orDefault(req.DispatchJSON, "[]"),
 		AutoFix:        req.AutoFix, MaxFixRounds: defaultInt(req.MaxFixRounds, 2),
+		MaxAttempts: 3,
 	}
 	if p.RepoFullName == "" {
 		if owner, repo, err := splitRepoURL(req.RepoURL); err == nil {
 			p.RepoFullName = owner + "/" + repo
 		}
+	}
+	if req.MaxAttempts != nil {
+		// 0 表示不自动重试，是合法配置，所以不能用 defaultInt
+		if *req.MaxAttempts < 0 || *req.MaxAttempts > 10 {
+			writeErr(w, http.StatusBadRequest, "max_attempts 应在 0..10 之间")
+			return
+		}
+		p.MaxAttempts = *req.MaxAttempts
 	}
 	if req.Enabled != nil {
 		p.Enabled = *req.Enabled
@@ -609,6 +620,32 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"resumed": true, "session_id": t.SessionID,
+	})
+}
+
+// handleRetryTask 手动重试：清零重试计数立刻重跑。
+//
+// 和 resume 的区别：resume 是「接着上次的 session 跑」，
+// retry 是「把重试预算也重置」——适合你已经修好了配置（比如换了 token）之后。
+func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	t, err := s.Store.GetTask(r.Context(), id)
+	if err != nil {
+		notFoundOr(w, err)
+		return
+	}
+	if t.Status == store.TaskRunning || t.Status == store.TaskQueued {
+		writeErr(w, http.StatusConflict, "任务正在排队或执行中，无需重试")
+		return
+	}
+	if err := s.Store.ResetForManualRetry(r.Context(), id); err != nil {
+		notFoundOr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"retried": true, "attempt_reset": true,
+		"resume": t.SessionID != "",
+		"note":   "已重新排队，将复用已有 session 续跑",
 	})
 }
 

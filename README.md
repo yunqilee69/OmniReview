@@ -304,6 +304,44 @@ POST /webhook/github      头：X-GitHub-Event: pull_request
 
 **中断**：`ocr` 收到 SIGTERM 后仍会把已得结果落盘，并在 stderr 给出 `--resume <session_id>`。所以中断是**暂停**而不是丢弃。本项目为此专门把 `cmd.Cancel` 从默认的 SIGKILL 改成 SIGTERM——否则拿不到 session，续跑就变成了重跑。
 
+## 失败与重试：两层，各管一段
+
+模型报错时不会一直卡着——但「不卡」要从两个层面保证。
+
+### 第一层：ocr 内部重试（实测）
+
+| 响应 | 行为 |
+|---|---|
+| `5xx` | **默认重试**，无需配置（`retry_codes` 只接受 4xx：`5xx codes are already retried by default`） |
+| `429` | 默认重试，归类 `rate_limited` |
+| `401` | **不重试**，归类 `authentication`，立即失败 |
+| `400`/`403`/`404` | 不重试，归类 `invalid_request` / `provider` |
+
+退避实测约 `0.5s → 1s → 2s → 4s → 7s`；重试耗尽后还有一轮 grace round，一共约 6 次请求、十几秒。
+
+诊断信息全在结果的 `retry_report` 里（每个 attempt 的 `status_code` / `error_class` / `failure_phase`），面板的「原始 JSON」能看到。
+
+### 第二层：任务级自动重试（本项目）
+
+ocr 的重试窗口只有十几秒，而供应商限流常常持续几分钟。所以失败后按分类再排一次：
+
+| 分类 | 判定 | 动作 |
+|---|---|---|
+| `rate_limited` / `provider` / `timeout` / `network` | 临时故障 | **重排**，退避 2 → 10 → 30 分钟 |
+| HTTP `408` / `425` / `429` / `5xx` | 临时故障 | 同上 |
+| HTTP `401` / `403` / `400` / `404` / `422` | 确定性失败 | **不重试**，直接终结并说明原因 |
+| `error_class=cancelled` / `failure_phase=context` | 用户中断 | **不重试**（否则等于无视用户意图） |
+| 准备阶段失败（clone / 网络） | 基础设施 | 重排 |
+
+两个关键点：
+
+1. **重试复用 `--resume <session_id>`**，所以不是从头再烧一遍 token——已经审完的文件会被跳过。
+2. **有上限**：项目的 `max_attempts`（默认 3，0 表示不重试）。超限后任务终结，消息里写明「已达自动重试上限」。
+
+面板上能看到任务的 `attempt` 次数、`next_retry_at` 时间，任务详情页有「重试」按钮（清零计数立刻重跑，适合你已经修好配置之后）。
+
+> 另外 worker 启动时、以及每 5 分钟会把停在 `running` 超过 `OMNIREVIEW_WORKER_STALE_AFTER`（默认 2h）的任务重新排队，防止进程崩溃留下永远卡住的任务。
+
 ## 目录结构
 
 ```

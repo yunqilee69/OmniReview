@@ -38,7 +38,12 @@
 14. **配了规则库就不要指望仓库的 `.opencodereview/rule.json`**。实测优先级
     `--rule` > Project > Global > Built-in；只有 `rules_json` 为空时才不传 `--rule`。
 15. **`merge_system_rule` 缺省归一为 true**。设成 false 会替换掉内置 70 份规则。
-16. **`[hidden]` 必须显式兜底**（`display:none !important`）。任何给容器写了
+16. **重试必须保留 `session_id`**，并用 `--resume`，否则「重试」等于重新烧一遍 token。
+17. **确定性失败不要重试**（401/403/400/404/422、`authentication`、`invalid_request`）。
+    重试它们只会把同一个错误再撞 N 次，白白拖时间。见 `review.Classify`。
+18. **任务级重试必须有上限**（`project.max_attempts`，默认 3）。没有上限的重试
+    与「一直卡住」只差一个循环。
+19. **`[hidden]` 必须显式兜底**（`display:none !important`）。任何给容器写了
    `display:flex/grid` 的类都会盖掉 UA 样式表的 `[hidden]`，弹窗空壳会永久挂在页面上。
 
 ## 测试约定

@@ -72,6 +72,7 @@ type Project struct {
 	DispatchJSON string `json:"dispatch_json"`
 	AutoFix      bool   `json:"auto_fix"`
 	MaxFixRounds int    `json:"max_fix_rounds"`
+	MaxAttempts  int    `json:"max_attempts"`
 
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
@@ -121,6 +122,8 @@ type Task struct {
 
 	Status          TaskStatus `json:"status"`
 	CancelRequested bool       `json:"cancel_requested"`
+	Attempt         int        `json:"attempt"`
+	NextRetryAt     string     `json:"next_retry_at"`
 
 	SessionID string `json:"session_id"`
 	OCRStatus string `json:"ocr_status"`

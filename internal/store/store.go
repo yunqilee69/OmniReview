@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -69,6 +70,9 @@ func (s *Store) migrate() error {
 	alters := []struct{ table, column, ddl string }{
 		{"review_task", "background", "ALTER TABLE review_task ADD COLUMN background TEXT NOT NULL DEFAULT ''"},
 		{"project", "rules_json", "ALTER TABLE project ADD COLUMN rules_json TEXT NOT NULL DEFAULT ''"},
+		{"project", "max_attempts", "ALTER TABLE project ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3"},
+		{"review_task", "attempt", "ALTER TABLE review_task ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0"},
+		{"review_task", "next_retry_at", "ALTER TABLE review_task ADD COLUMN next_retry_at TEXT NOT NULL DEFAULT ''"},
 		{"project", "rule_set_ids", "ALTER TABLE project ADD COLUMN rule_set_ids TEXT NOT NULL DEFAULT '[]'"},
 		{"project", "thinking", "ALTER TABLE project ADD COLUMN thinking TEXT NOT NULL DEFAULT ''"},
 		{"llm_profile", "thinking_options", "ALTER TABLE llm_profile ADD COLUMN thinking_options TEXT NOT NULL DEFAULT '[]'"},
@@ -176,7 +180,7 @@ func (s *Store) ListLLMProfiles(ctx context.Context) ([]LLMProfile, error) {
 const projectCols = `id,name,provider,repo_full_name,repo_url,default_branch,enabled,
 	access_token_enc,llm_profile_id,effort,concurrency,timeout_min,max_tokens_budget,
 	rules_json,rule_set_ids,thinking,rule_path,exclude,report_severity,notify_severity,dispatch_json,auto_fix,
-	max_fix_rounds,created_at,updated_at`
+	max_fix_rounds,max_attempts,created_at,updated_at`
 
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
@@ -186,7 +190,7 @@ func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 		&p.Concurrency, &p.TimeoutMin, &p.MaxTokensBudget, &p.RulesJSON,
 		&p.RuleSetIDs, &p.Thinking, &p.RulePath, &p.Exclude,
 		&p.ReportSeverity, &p.NotifySeverity, &p.DispatchJSON, &autoFix,
-		&p.MaxFixRounds, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		&p.MaxFixRounds, &p.MaxAttempts, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
 	p.Enabled = enabled != 0
@@ -206,7 +210,7 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO project(`+projectCols+`)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, provider=excluded.provider,
 			repo_full_name=excluded.repo_full_name, repo_url=excluded.repo_url,
@@ -220,13 +224,14 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 			exclude=excluded.exclude, report_severity=excluded.report_severity,
 			notify_severity=excluded.notify_severity, dispatch_json=excluded.dispatch_json,
 			auto_fix=excluded.auto_fix, max_fix_rounds=excluded.max_fix_rounds,
+			max_attempts=excluded.max_attempts,
 			updated_at=excluded.updated_at`,
 		p.ID, p.Name, p.Provider, p.RepoFullName, p.RepoURL, p.DefaultBranch,
 		b2i(p.Enabled), p.AccessTokenEnc, p.LLMProfileID, p.Effort, p.Concurrency,
 		p.TimeoutMin, p.MaxTokensBudget, p.RulesJSON, p.RuleSetIDs, p.Thinking,
 		p.RulePath, p.Exclude, p.ReportSeverity,
 		p.NotifySeverity, p.DispatchJSON, b2i(p.AutoFix), p.MaxFixRounds,
-		p.CreatedAt, p.UpdatedAt)
+		p.MaxAttempts, p.CreatedAt, p.UpdatedAt)
 	return err
 }
 
@@ -273,7 +278,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 // ---------- review_task ----------
 
 const taskCols = `id,project_id,kind,trigger_source,dedupe_key,pr_number,title,
-	base_ref,head_ref,base_sha,head_sha,merge_base_sha,background,status,cancel_requested,
+	base_ref,head_ref,base_sha,head_sha,merge_base_sha,background,status,cancel_requested,attempt,next_retry_at,
 	session_id,ocr_status,exit_code,error,message,files_reviewed,comments_count,
 	total_tokens,elapsed_ms,created_at,started_at,finished_at`
 
@@ -283,7 +288,7 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var kind, status string
 	if err := sc.Scan(&t.ID, &t.ProjectID, &kind, &t.TriggerSource, &t.DedupeKey,
 		&t.PRNumber, &t.Title, &t.BaseRef, &t.HeadRef, &t.BaseSHA, &t.HeadSHA,
-		&t.MergeBaseSHA, &t.Background, &status, &cancelReq, &t.SessionID, &t.OCRStatus,
+		&t.MergeBaseSHA, &t.Background, &status, &cancelReq, &t.Attempt, &t.NextRetryAt, &t.SessionID, &t.OCRStatus,
 		&t.ExitCode, &t.Error, &t.Message, &t.FilesReviewed, &t.CommentsCount,
 		&t.TotalTokens, &t.ElapsedMS, &t.CreatedAt, &t.StartedAt, &t.FinishedAt); err != nil {
 		return nil, err
@@ -305,10 +310,11 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) (*Task, bool, error) {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO review_task(`+taskCols+`)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.ProjectID, string(t.Kind), t.TriggerSource, t.DedupeKey,
 		t.PRNumber, t.Title, t.BaseRef, t.HeadRef, t.BaseSHA, t.HeadSHA,
-		t.MergeBaseSHA, t.Background, string(t.Status), b2i(t.CancelRequested), t.SessionID,
+		t.MergeBaseSHA, t.Background, string(t.Status), b2i(t.CancelRequested),
+		t.Attempt, t.NextRetryAt, t.SessionID,
 		t.OCRStatus, t.ExitCode, t.Error, t.Message, t.FilesReviewed,
 		t.CommentsCount, t.TotalTokens, t.ElapsedMS, t.CreatedAt, t.StartedAt,
 		t.FinishedAt)
@@ -437,9 +443,13 @@ func (s *Store) ClaimNext(ctx context.Context) (*Task, error) {
 	}
 	defer tx.Rollback()
 
+	// 到点了才取：任务级重试靠 next_retry_at 做退避，
+	// 没到点的任务必须留在队列里，否则会立刻重跑、把限流打成雪崩。
+	now := Now()
 	row := tx.QueryRowContext(ctx, `
 		SELECT `+taskCols+` FROM review_task
-		WHERE status=? ORDER BY created_at LIMIT 1`, string(TaskQueued))
+		WHERE status=? AND (next_retry_at='' OR next_retry_at<=?)
+		ORDER BY created_at LIMIT 1`, string(TaskQueued), now)
 	t, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -448,8 +458,8 @@ func (s *Store) ClaimNext(ctx context.Context) (*Task, error) {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE review_task SET status=?, started_at=? WHERE id=? AND status=?`,
-		string(TaskRunning), Now(), t.ID, string(TaskQueued)); err != nil {
+		UPDATE review_task SET status=?, started_at=?, next_retry_at='' WHERE id=? AND status=?`,
+		string(TaskRunning), now, t.ID, string(TaskQueued)); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -744,4 +754,33 @@ func isUniqueViolation(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "UNIQUE constraint failed") ||
 		strings.Contains(msg, "constraint failed: UNIQUE")
+}
+
+// ScheduleRetry 把失败任务放回队列，并设定下次重试时间。
+//
+// 保留 session_id：ocr 的 --resume 会复用已完成的文件，
+// 所以重试不是「从头再烧一遍 token」，而是接着上次的进度跑。
+func (s *Store) ScheduleRetry(ctx context.Context, id string, attempt int, nextAt time.Time, errMsg string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE review_task SET status=?, attempt=?, next_retry_at=?, error=?,
+			started_at='', finished_at='', cancel_requested=0
+		WHERE id=?`,
+		string(TaskQueued), attempt, FormatTime(nextAt), errMsg, id)
+	return err
+}
+
+// ResetForManualRetry 手动重试：清零重试计数、立刻可跑。
+func (s *Store) ResetForManualRetry(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE review_task SET status=?, attempt=0, next_retry_at='', error='',
+			started_at='', finished_at='', cancel_requested=0
+		WHERE id=? AND status IN (?,?,?)`,
+		string(TaskQueued), id, string(TaskFailed), string(TaskCanceled), string(TaskCompleted))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
