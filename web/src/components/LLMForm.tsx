@@ -1,17 +1,27 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
-  Alert, App as AntApp, Button, Card, Col, Form, Input, Modal, Row, Select, Space, Typography,
+  Alert, App as AntApp, Button, Card, Checkbox, Col, Form, Input, Modal, Row, Select,
+  Space, Typography,
 } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import type { LLMProfile, ThinkingOption } from '../types'
 
+// OpenAI 兼容端点的四档预设。勾选即写入 thinking_options，
+// 每档仍可在下面单独改 JSON，供非标准网关微调。
 const PRESETS: ThinkingOption[] = [
   { label: '关闭', extra_body: { reasoning_effort: 'none' } },
   { label: '低', extra_body: { reasoning_effort: 'low' } },
   { label: '中', extra_body: { reasoning_effort: 'medium' } },
   { label: '高', extra_body: { reasoning_effort: 'high' } },
 ]
+const PRESET_LABELS = PRESETS.map((p) => p.label)
+
+/** 表单里每一行的形态：body 用字符串，方便直接编辑 JSON */
+interface RowValue {
+  label?: string
+  extra_body?: string
+}
 
 interface Props {
   profile: LLMProfile | null
@@ -24,22 +34,41 @@ export default function LLMForm({ profile, onClose, onSaved }: Props) {
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
 
-  const initialOpts: ThinkingOption[] = (() => {
-    try { return JSON.parse(profile?.thinking_options || '[]') } catch { return [] }
-  })()
+  const initialRows: RowValue[] = useMemo(() => {
+    let opts: ThinkingOption[] = []
+    try { opts = JSON.parse(profile?.thinking_options || '[]') } catch { opts = [] }
+    return opts.map((o) => ({ label: o.label, extra_body: JSON.stringify(o.extra_body ?? {}) }))
+  }, [profile])
+
+  // ★ 关键修复：默认档位下拉必须跟随当前编辑中的档位列表，
+  //   而不是挂载时的初始值——否则刚加的档位选不到。
+  const rows = Form.useWatch<RowValue[] | undefined>('thinking_options', form) ?? initialRows
+  const liveLabels = (rows ?? []).map((r) => r?.label).filter((l): l is string => !!l)
+  const presetChecked = PRESET_LABELS.filter((l) => liveLabels.includes(l))
+  const customLabels = liveLabels.filter((l) => !PRESET_LABELS.includes(l))
+
+  const setRows = (next: RowValue[]) => form.setFieldValue('thinking_options', next)
+
+  const togglePreset = (checked: string[]) => {
+    // 优先保留预设顺序；自定义档位原样保留在后面
+    const kept = (rows ?? []).filter((r) => r?.label && !PRESET_LABELS.includes(r.label))
+    const chosen = PRESETS.filter((p) => checked.includes(p.label))
+      .map((p) => ({ label: p.label, extra_body: JSON.stringify(p.extra_body) }))
+    setRows([...chosen, ...kept])
+  }
 
   const save = async () => {
     const v = await form.validateFields()
-    const opts = (v.thinking_options ?? []) as { label?: string; extra_body?: string }[]
+    const list = (v.thinking_options ?? []) as RowValue[]
     const normalized: ThinkingOption[] = []
-    for (const o of opts) {
-      if (!o?.label) { message.error('每个档位都要填名字'); return }
+    for (const o of list) {
+      if (!o?.label?.trim()) { message.error('每个档位都要填名字'); return }
       let body: Record<string, unknown> = {}
       if (o.extra_body?.trim()) {
         try { body = JSON.parse(o.extra_body) }
         catch { message.error(`档位「${o.label}」的参数不是合法 JSON`); return }
       }
-      normalized.push({ label: o.label, extra_body: body })
+      normalized.push({ label: o.label.trim(), extra_body: body })
     }
     setSaving(true)
     try {
@@ -64,7 +93,7 @@ export default function LLMForm({ profile, onClose, onSaved }: Props) {
 
   return (
     <Modal
-      open width={760} destroyOnClose
+      open width={780} destroyOnClose
       title={profile ? '编辑模型配置' : '新增模型配置'}
       onCancel={onClose} onOk={save} okText="保存" cancelText="取消"
       confirmLoading={saving}
@@ -88,10 +117,8 @@ export default function LLMForm({ profile, onClose, onSaved }: Props) {
           base_url: profile?.base_url ?? '',
           model: profile?.model ?? '',
           protocol: profile?.protocol ?? 'openai',
-          default_thinking: profile?.default_thinking ?? undefined,
-          thinking_options: initialOpts.map((o) => ({
-            label: o.label, extra_body: JSON.stringify(o.extra_body ?? {}),
-          })),
+          default_thinking: profile?.default_thinking || undefined,
+          thinking_options: initialRows,
         }}
       >
         <Row gutter={16}>
@@ -125,55 +152,77 @@ export default function LLMForm({ profile, onClose, onSaved }: Props) {
           <Input.Password placeholder={profile?.has_token ? '已配置' : 'sk-… / vk-…'} />
         </Form.Item>
 
-        <Typography.Title level={5} style={{ marginTop: 8 }}>思考强度档位</Typography.Title>
+        {/* ---------- 思考强度 ---------- */}
+        <Typography.Title level={5} style={{ marginTop: 4 }}>该模型支持哪些思考强度</Typography.Title>
         <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-          每个档位是原样合并进请求体的一段参数。不同提供商开关不同：
+          勾选后这些档位才会出现在项目里可选。每档对应一段原样合并进请求体的参数；
           OpenAI 兼容端点用 <code>reasoning_effort</code>，Anthropic 用 <code>thinking</code>。
-          不需要就留空，走端点默认行为。
         </Typography.Paragraph>
 
-        <Form.List name="thinking_options">
-          {(fields, { add, remove }) => (
-            <>
-              {fields.map((f) => (
-                <Card key={f.key} size="small" style={{ marginBottom: 8 }}
-                  styles={{ body: { padding: 10 } }}>
-                  <Space align="start" style={{ width: '100%' }}>
-                    <Form.Item name={[f.name, 'label']} noStyle>
-                      <Input placeholder="档位名，如 高" style={{ width: 130 }} />
-                    </Form.Item>
-                    <Form.Item name={[f.name, 'extra_body']} noStyle>
-                      <Input placeholder='{"reasoning_effort":"high"}' style={{ width: 420, fontFamily: 'monospace' }} />
-                    </Form.Item>
-                    <Button danger size="small" icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
-                  </Space>
-                </Card>
-              ))}
-              <Space>
-                <Button size="small" icon={<PlusOutlined />} onClick={() => add({ label: '', extra_body: '{}' })}>
-                  添加一行
-                </Button>
-                <Button
-                  size="small" ghost
-                  onClick={() => {
-                    form.setFieldValue(
-                      'thinking_options',
-                      PRESETS.map((o) => ({ label: o.label, extra_body: JSON.stringify(o.extra_body) })),
-                    )
-                    message.info('已套用 OpenAI 四档预设，可继续改')
-                  }}
-                >
-                  套用 OpenAI 四档预设
-                </Button>
-              </Space>
-            </>
-          )}
-        </Form.List>
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <Checkbox.Group
+            value={presetChecked}
+            onChange={(v) => togglePreset(v as string[])}
+            options={PRESET_LABELS.map((l) => ({ label: l, value: l }))}
+          />
 
-        <Form.Item name="default_thinking" label="默认档位（项目未选时使用）" style={{ marginTop: 16 }}>
+          <Form.List name="thinking_options">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map((f) => {
+                  const isPreset = PRESET_LABELS.includes(rows?.[f.name]?.label ?? '')
+                  return (
+                    <Card
+                      key={f.key} size="small" style={{ marginBottom: 6 }}
+                      styles={{ body: { padding: '8px 10px' } }}
+                    >
+                      <Space align="start" style={{ width: '100%' }}>
+                        <Form.Item name={[f.name, 'label']} noStyle>
+                          <Input
+                            placeholder="档位名" style={{ width: 120 }}
+                            readOnly={isPreset}
+                          />
+                        </Form.Item>
+                        <Form.Item name={[f.name, 'extra_body']} noStyle>
+                          <Input
+                            placeholder='{"reasoning_effort":"high"}'
+                            style={{ width: 430, fontFamily: 'monospace', fontSize: 12 }}
+                          />
+                        </Form.Item>
+                        <Button
+                          danger size="small" icon={<DeleteOutlined />}
+                          onClick={() => remove(f.name)}
+                        />
+                      </Space>
+                    </Card>
+                  )
+                })}
+                <Space>
+                  <Button
+                    size="small" icon={<PlusOutlined />}
+                    onClick={() => add({ label: '', extra_body: '{}' })}
+                  >
+                    添加自定义档位
+                  </Button>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {customLabels.length === 0 ? '（用于 reasoning_effort 之外的开关，如 thinking 预算）' : `自定义：${customLabels.join(' / ')}`}
+                  </Typography.Text>
+                </Space>
+              </>
+            )}
+          </Form.List>
+        </Space>
+
+        <Form.Item
+          name="default_thinking" label="默认档位（项目未单独选择时使用）"
+          style={{ marginTop: 16 }}
+          extra={liveLabels.length
+            ? `可选：${liveLabels.join(' / ')}`
+            : '先在上面勾选或添加档位'}
+        >
           <Select
-            allowClear placeholder="（不指定）"
-            options={initialOpts.map((o) => ({ value: o.label, label: o.label }))}
+            allowClear placeholder="（不指定）" disabled={liveLabels.length === 0}
+            options={liveLabels.map((l) => ({ value: l, label: l }))}
           />
         </Form.Item>
       </Form>

@@ -216,6 +216,7 @@ React 18 + Ant Design 5 + TypeScript + Vite。三个一级页面：
 cd web && npm ci
 npm run dev          # 起 Vite dev server，/api 与 /webhook 自动代理到 127.0.0.1:7788
                      # 另开一个终端跑 ./omnireview serve
+npm test             # vitest + jsdom + @testing-library（改交互必须补用例）
 ```
 
 构建产物直接落到 `internal/webui/dist/`，再由 `go:embed` 打进二进制——**运行期不需要 Node**。
@@ -229,6 +230,17 @@ npm run dev          # 起 Vite dev server，/api 与 /webhook 自动代理到 1
 
 代码分层：`web/src/api.ts` 是唯一的网络出口（含令牌注入与错误解包），
 `web/src/types.ts` 与后端 JSON 一一对应——后端改字段名时这里会编译失败，这正是换到 TS 的收益。
+
+### 模型与思考强度
+
+思考强度是**模型级**定义、**项目级**选择：
+
+1. 配置页 → 模型 → 编辑：勾选该模型支持哪些档位（关闭/低/中/高 预设，或加自定义），
+   每档对应一段原样合并进请求体的参数；再指定一个默认档位。
+2. 项目 → 编辑：选了模型之后，「思考强度」下拉自动变成该模型支持的档位。
+
+档位做成「名字 + 任意 body 片段」而不是硬编码 low/medium/high，因为各家开关不同：
+OpenAI 兼容端点用 `reasoning_effort`，Anthropic 用 `thinking`。
 
 ## API
 
