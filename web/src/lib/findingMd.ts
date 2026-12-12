@@ -56,7 +56,10 @@ export function findingsToMarkdown(task: Task, findings: Finding[], repo?: strin
   if (task.pr_number) lines.push(`- MR：#${task.pr_number}${task.title ? ` ${task.title}` : ''}`)
   else if (task.head_ref && task.base_ref) lines.push(`- 分支：${task.base_ref} → ${task.head_ref}`)
   if (task.head_sha) {
-    lines.push(`- 提交范围：\`${(task.merge_base_sha || task.base_sha).slice(0, 10)}..${task.head_sha.slice(0, 10)}\``)
+    // 基线可能是空的（单提交审查），别产出 "..abc123" 这种残缺写法
+    const base = (task.merge_base_sha || task.base_sha || '').slice(0, 10)
+    const head = task.head_sha.slice(0, 10)
+    lines.push(base ? `- 提交范围：\`${base}..${head}\`` : `- 提交：\`${head}\``)
   }
   const dist = severityOrder.filter((s) => counts[s]).map((s) => `${s} ${counts[s]}`).join(' / ')
   lines.push(`- 共 ${findings.length} 个问题${dist ? `：${dist}` : ''}`)

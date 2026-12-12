@@ -65,6 +65,14 @@ describe('整批结果的可复制文本', () => {
     expect(md.indexOf('中')).toBeLessThan(md.indexOf('低'))
   })
 
+  it('基线为空时只写提交号，不产出残缺的 "..abc" 写法', () => {
+    const md = findingsToMarkdown(
+      task({ merge_base_sha: '', base_sha: '', head_sha: 'bbbb2222cccc' }), [finding()],
+    )
+    expect(md).toContain('提交：`bbbb2222cc`')
+    expect(md).not.toContain('..')
+  })
+
   it('PR 任务显示 MR 号，并带上本次改动背景', () => {
     const md = findingsToMarkdown(
       task({ pr_number: 42, title: 'feat: 合并字典', background: '租户字典与平台字典合并展示' }),

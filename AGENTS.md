@@ -46,9 +46,11 @@
 19. **改前端交互必须补 vitest 用例**（`cd web && npm test`）。已经有过一次
     「下拉候选读挂载时的初始值、不跟随编辑」的回归，靠用例才钉住。
     断言用 `screen.getByRole('button', { name: /保\\s*存/ })`：antd 会在两个中文字之间插空格。
-20. **前端产物必须提交**。`internal/webui/dist/` 是 go:embed 的输入，漏提交会导致
+20. **剪贴板必须带非安全上下文回退**。`navigator.clipboard` 只在 https / localhost 可用，
+    内网 http 部署下必须走 `execCommand`，否则复制按钮静默失效。见 `lib/clipboard.ts`。
+21. **前端产物必须提交**。`internal/webui/dist/` 是 go:embed 的输入，漏提交会导致
     二进制里跑的是旧界面，而本地看不出问题。
-21. **antd 5.22 的 `Space` 没有 `styles.item`**，需要等宽列用普通 flex div，别传未知属性。（`display:none !important`）。任何给容器写了
+22. **antd 5.22 的 `Space` 没有 `styles.item`**，需要等宽列用普通 flex div，别传未知属性。（`display:none !important`）。任何给容器写了
    `display:flex/grid` 的类都会盖掉 UA 样式表的 `[hidden]`，弹窗空壳会永久挂在页面上。
 
 ## 测试约定
