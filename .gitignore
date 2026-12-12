@@ -1,0 +1,10 @@
+# 运行数据：数据库、克隆的仓库缓存、ocr 会话、主密钥
+/data/
+master.key
+*.log
+
+# 构建产物
+/omnireview
+/dist/
+
+.DS_Store

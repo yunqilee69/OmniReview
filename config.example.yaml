@@ -1,0 +1,26 @@
+# 启动层配置样例。拷贝为 config.yaml 后 --config 指定即可。
+# 密钥类配置不要写这里，它们在面板里配（落库加密）。
+
+server:
+  addr: 127.0.0.1:7788
+  public_base_url: http://127.0.0.1:7788
+
+data_dir: data
+# db_path: data/omnireview.db     # 默认 = <data_dir>/omnireview.db
+
+ocr:
+  bin: ocr
+  # home: <data_dir>/ocr-home
+
+github:
+  api_base: https://api.github.com
+
+worker:
+  poll_interval: 2s
+  stale_after: 2h
+
+log:
+  level: info
+
+# webhook_secret: ""   # 也可用 OMNIREVIEW_WEBHOOK_SECRET
+# admin_token: ""      # 也可用 OMNIREVIEW_ADMIN_TOKEN

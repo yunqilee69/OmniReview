@@ -1,0 +1,108 @@
+{
+  "status": "failed",
+  "llm": {
+    "model": "deepseek-v4.1-flash"
+  },
+  "message": "Review failed: 0 finding(s); 1 of 1 selected item(s) failed.",
+  "summary": {
+    "files_reviewed": 1,
+    "comments": 0,
+    "total_tokens": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "elapsed": "0s"
+  },
+  "tool_calls": {
+    "total": 0,
+    "by_tool": {},
+    "failure": 0,
+    "failure_by_tool": {},
+    "failure_details": []
+  },
+  "comments": null,
+  "groups": [
+    {
+      "label": "src/UserService.java",
+      "files": [
+        "src/UserService.java"
+      ]
+    }
+  ],
+  "session_id": "8347093b-ddcf-40b7-9ec9-74d90203bf9c",
+  "manifest": {
+    "schema_version": "ocr.run-manifest/v1",
+    "run_id": "8347093b-ddcf-40b7-9ec9-74d90203bf9c",
+    "operation": "review",
+    "terminal_state": "failed",
+    "repository": {},
+    "input": {
+      "mode": "commit",
+      "requested_head": "HEAD",
+      "resolved_base": "d3e6262e78c2912ce4a793e9f2a2f91ab7619af8",
+      "resolved_head": "5508f5bd640d4d017412c46ca851192678cb3c59",
+      "exact_range": "d3e6262e78c2912ce4a793e9f2a2f91ab7619af8..5508f5bd640d4d017412c46ca851192678cb3c59",
+      "source_artifact_sha256": "179bbf705c42ee185313ccd8ce1a2f5347b64865fcf286c06bbc22ead85319f7"
+    },
+    "execution": {
+      "ocr_version": "v1.14.12",
+      "model": "deepseek-v4.1-flash",
+      "configured_concurrency": 2,
+      "max_tool_request_times": 100,
+      "rule_config_sha256": "77361ee3e7a3ab0b4ab3b6fbe56c09c7c02e83722fcce12db220c2af88cd9d4e",
+      "runtime_config_sha256": "983417745146bd1f003eda10d0f5cc0b17934a3b5106d03805d4e44dcac8a300"
+    },
+    "coverage": {
+      "selected": [
+        {
+          "item_id": "acadc95cd3862d2933874305b952cf280ff2d923e5244fba3812f5f7b4a232be",
+          "path": "src/UserService.java",
+          "fingerprint": "edba4e639147b66b53d99f022d0f1aca7c1e0b60830aa054b6f83daa633897b0"
+        }
+      ],
+      "completed": [],
+      "reused": [],
+      "failed": [
+        {
+          "item_id": "acadc95cd3862d2933874305b952cf280ff2d923e5244fba3812f5f7b4a232be",
+          "path": "src/UserService.java",
+          "fingerprint": "edba4e639147b66b53d99f022d0f1aca7c1e0b60830aa054b6f83daa633897b0",
+          "classification": "provider",
+          "reason": "provider or subtask request failed"
+        }
+      ],
+      "waived": [],
+      "excluded": []
+    },
+    "elapsed_ms": 95
+  },
+  "retry_report": {
+    "schema_version": "ocr.llm-retry-report/v1",
+    "total_requests": 1,
+    "retried_requests": 0,
+    "total_retries": 0,
+    "recovered_requests": 0,
+    "failed_requests": 1,
+    "cancelled_requests": 0,
+    "requests": [
+      {
+        "logical_request_id": "704346916e0a0c8b2414a4c47bd82fbb110cf8962d7836f260ef10510b87ecad",
+        "provider": "",
+        "model": "deepseek-v4.1-flash",
+        "file_path": "src/UserService.java",
+        "task_type": "main_task",
+        "request_no": 1,
+        "outcome": "failed",
+        "attempts": [
+          {
+            "attempt": 1,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 404,
+            "duration_to_headers_ms": 2
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniReview</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="dot"></span>
+    <strong>OmniReview</strong>
+    <span class="tag">AI 代码审查管理器</span>
+  </div>
+  <nav id="nav">
+    <a href="#/tasks" data-nav="tasks">审查历史</a>
+    <a href="#/projects" data-nav="projects">项目配置</a>
+    <a href="#/llm" data-nav="llm">LLM 配置</a>
+  </nav>
+  <button id="tokenBtn" class="ghost" title="设置访问令牌">令牌</button>
+</header>
+
+<main id="app" class="wrap">
+  <p class="muted">加载中……</p>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+<div id="modal" class="modal" hidden><div class="modal-body" id="modalBody"></div></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

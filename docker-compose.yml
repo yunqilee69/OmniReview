@@ -1,0 +1,62 @@
+# 一个镜像，两个服务。
+#
+# 为什么不合成一个容器：一次审查最长 45 分钟、可能吃掉数 GB 内存，
+# 而 webhook 入口必须在 10 秒内回 200。合并后 OCR 的一次 OOM 会把
+# 面板和入口一起带走。分开的代价只有下面几行 + 约 30MB 常驻内存，
+# 换来的是 mem_limit 能分别设置、worker 能单独重启、崩溃域隔离。
+#
+# OCR 本身不是第三个容器：它就是 worker 里的一个 ocr 子进程。
+
+name: omnireview
+
+services:
+  omnireview:
+    build:
+      context: .
+      args:
+        OCR_VERSION: ${OCR_VERSION:-1.14.12}
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    image: omnireview:${OMNIREVIEW_TAG:-0.1.0}
+    container_name: omnireview
+    command: ["serve"]
+    restart: unless-stopped
+    ports:
+      - "${OMNIREVIEW_PORT:-7788}:7788"
+    volumes:
+      - ./data:/data
+    environment:
+      OMNIREVIEW_WEBHOOK_SECRET: "${OMNIREVIEW_WEBHOOK_SECRET:-}"
+      OMNIREVIEW_ADMIN_TOKEN: "${OMNIREVIEW_ADMIN_TOKEN:-}"
+      OMNIREVIEW_PUBLIC_BASE_URL: "${OMNIREVIEW_PUBLIC_BASE_URL:-http://127.0.0.1:7788}"
+      OMNIREVIEW_GITHUB_API_BASE: "${OMNIREVIEW_GITHUB_API_BASE:-https://api.github.com}"
+      OMNIREVIEW_LOG_LEVEL: "${OMNIREVIEW_LOG_LEVEL:-info}"
+    # 入口进程几乎不占内存，给它一个小上限即可
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/omnireview", "version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  omnireview-worker:
+    image: omnireview:${OMNIREVIEW_TAG:-0.1.0}
+    container_name: omnireview-worker
+    command: ["worker"]
+    restart: unless-stopped
+    # worker 不对外暴露任何端口：它只出站（clone、调 LLM、回写 PR）
+    volumes:
+      - ./data:/data
+    environment:
+      OMNIREVIEW_GITHUB_API_BASE: "${OMNIREVIEW_GITHUB_API_BASE:-https://api.github.com}"
+      OMNIREVIEW_WORKER_POLL: "${OMNIREVIEW_WORKER_POLL:-2s}"
+      OMNIREVIEW_WORKER_STALE_AFTER: "${OMNIREVIEW_WORKER_STALE_AFTER:-2h}"
+      OMNIREVIEW_LOG_LEVEL: "${OMNIREVIEW_LOG_LEVEL:-info}"
+    # 留足 OCR 的内存余量；它爆了也只影响这个容器
+    mem_limit: 4g
+    depends_on:
+      - omnireview
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/omnireview", "version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

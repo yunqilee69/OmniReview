@@ -1,0 +1,350 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/yunqilee69/omnireview/internal/ocr"
+	"github.com/yunqilee69/omnireview/internal/secret"
+	"github.com/yunqilee69/omnireview/internal/store"
+)
+
+// Engine 执行一条审查任务：准备仓库 → 算范围 → 调 ocr → 落库。
+//
+// 它不负责分发（PR 评论 / 通知），那是 dispatcher 的事。
+// 这样「审查」和「回写」可以分别重试，互不牵连。
+type Engine struct {
+	Store   *store.Store
+	Box     *secret.Box
+	Repos   *ocr.RepoCache
+	OCRBin  string
+	OCRHome string
+	Log     *slog.Logger
+}
+
+// Execute 执行任务并返回更新后的任务视图。
+//
+// 约定：无论成功失败，只要拿到了 ocr 的结果文件，就一定会把 findings 和
+// result_json 落库——失败现场比成功现场更有排障价值。
+func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, error) {
+	log := e.Log.With("task", task.ID, "project", task.ProjectID)
+
+	proj, err := e.Store.GetProject(ctx, task.ProjectID)
+	if err != nil {
+		return e.fail(ctx, task, "加载项目失败: "+err.Error())
+	}
+
+	// 用户可能在排队期间就点了中断
+	if task.CancelRequested {
+		return e.finishCanceled(ctx, task, "任务在开始前被取消")
+	}
+
+	repoToken, err := e.box().Open(proj.AccessTokenEnc)
+	if err != nil {
+		return e.fail(ctx, task, "仓库凭据解密失败: "+err.Error())
+	}
+
+	llm := ocr.LLM{}
+	if proj.LLMProfileID != "" {
+		prof, perr := e.Store.GetLLMProfile(ctx, proj.LLMProfileID)
+		if perr != nil {
+			return e.fail(ctx, task, "加载 LLM 配置失败: "+perr.Error())
+		}
+		token, terr := e.box().Open(prof.TokenEnc)
+		if terr != nil {
+			return e.fail(ctx, task, "LLM 凭据解密失败: "+terr.Error())
+		}
+		llm = ocr.LLM{BaseURL: prof.BaseURL, Token: token, Model: prof.Model, Protocol: prof.Protocol}
+	}
+
+	baseRef := task.BaseRef
+	if baseRef == "" {
+		baseRef = proj.DefaultBranch
+	}
+	headRef := task.HeadRef
+
+	cred := ocr.Credential{Token: repoToken}
+	refs := []string{}
+	for _, r := range []string{baseRef, headRef} {
+		if r != "" {
+			refs = append(refs, r)
+		}
+	}
+	if task.HeadSHA != "" {
+		refs = append(refs, task.HeadSHA)
+	}
+
+	dir, err := e.Repos.Ensure(ctx, proj.RepoURL, cred, refs...)
+	if err != nil {
+		return e.fail(ctx, task, "准备仓库失败: "+err.Error())
+	}
+
+	spec := ocr.Spec{
+		RepoDir:         dir,
+		Effort:          proj.Effort,
+		Concurrency:     proj.Concurrency,
+		TimeoutMin:      proj.TimeoutMin,
+		MaxTokensBudget: proj.MaxTokensBudget,
+		RulePath:        proj.RulePath,
+		Exclude:         proj.Exclude,
+		Resume:          task.SessionID, // 续跑
+	}
+	if task.SessionID == "" {
+		spec.Resume = ""
+	}
+
+	// 计算范围。PR 审查必须显式算 merge-base，见 ocr.MergeBase 的说明。
+	mergeBase := task.MergeBaseSHA
+
+	// resolveRef 优先取远端分支，退回本地 ref。
+	resolveRef := func(r string) (string, error) {
+		if sha, rerr := ocr.Resolve(ctx, dir, "origin/"+r); rerr == nil {
+			return sha, nil
+		}
+		return ocr.Resolve(ctx, dir, r)
+	}
+
+	switch task.Kind {
+	case store.KindPRReview:
+		headSHA := task.HeadSHA
+		if headSHA == "" {
+			if headRef == "" {
+				return e.fail(ctx, task, "PR 审查缺少 head 分支或 head_sha")
+			}
+			if headSHA, err = resolveRef(headRef); err != nil {
+				return e.fail(ctx, task, "解析 head 提交失败: "+err.Error())
+			}
+		}
+		baseSHA := task.BaseSHA
+		if baseSHA == "" {
+			if baseSHA, err = resolveRef(baseRef); err != nil {
+				return e.fail(ctx, task, "解析 base 提交失败: "+err.Error())
+			}
+		}
+		if mergeBase == "" {
+			if mergeBase, err = ocr.MergeBase(ctx, dir, baseSHA, headSHA); err != nil {
+				return e.fail(ctx, task, "计算 merge-base 失败: "+err.Error())
+			}
+		}
+		if n, derr := ocr.DiffStat(ctx, dir, mergeBase, headSHA); derr == nil && n == 0 {
+			// 没有改动就别烧 token
+			return e.finishSkipped(ctx, task, mergeBase, "merge-base..head 之间没有可审改动")
+		}
+		spec.Mode = ocr.ModeRange
+		spec.From = mergeBase
+		spec.To = headSHA
+		task.HeadSHA = headSHA
+		task.BaseSHA = baseSHA
+		task.MergeBaseSHA = mergeBase
+
+	default:
+		// code_review 三种形态：单提交 / 分支范围 / 工作区
+		switch {
+		case task.HeadSHA != "" && headRef == "":
+			spec.Mode = ocr.ModeCommit
+			spec.Commit = task.HeadSHA
+		case headRef != "":
+			headSHA, herr := resolveRef(headRef)
+			if herr != nil {
+				return e.fail(ctx, task, "解析分支 "+headRef+" 失败: "+herr.Error())
+			}
+			baseSHA, berr := resolveRef(baseRef)
+			if berr != nil {
+				return e.fail(ctx, task, "解析基线 "+baseRef+" 失败: "+berr.Error())
+			}
+			if mergeBase == "" {
+				if mergeBase, err = ocr.MergeBase(ctx, dir, baseSHA, headSHA); err != nil {
+					return e.fail(ctx, task, "计算 merge-base 失败: "+err.Error())
+				}
+			}
+			if mergeBase == headSHA {
+				return e.finishSkipped(ctx, task, mergeBase,
+					"分支 "+headRef+" 与基线 "+baseRef+" 没有差异")
+			}
+			if n, derr := ocr.DiffStat(ctx, dir, mergeBase, headSHA); derr == nil && n == 0 {
+				return e.finishSkipped(ctx, task, mergeBase, "该范围没有可审改动")
+			}
+			spec.Mode = ocr.ModeRange
+			spec.From = mergeBase
+			spec.To = headSHA
+			task.HeadSHA = headSHA
+			task.BaseSHA = baseSHA
+			task.MergeBaseSHA = mergeBase
+		default:
+			spec.Mode = ocr.ModeWorkspace
+		}
+	}
+
+	runner := &ocr.Runner{Bin: e.OCRBin, Home: e.OCRHome, LLM: llm}
+
+	// 中断通道：同时响应进程上下文和数据库里的 cancel 标记。
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopWatch := make(chan struct{})
+	go e.watchCancel(runCtx, cancel, task.ID, stopWatch)
+	defer close(stopWatch)
+
+	log.Info("开始执行 ocr", "mode", string(spec.Mode), "from", spec.From,
+		"to", spec.To, "resume", spec.Resume != "")
+
+	out, runErr := runner.Run(runCtx, spec)
+	if runErr != nil && out == nil {
+		return e.fail(ctx, task, runErr.Error())
+	}
+
+	fin := store.TaskFinish{
+		MergeBaseSHA: mergeBase,
+		ExitCode:     out.ExitCode,
+	}
+	if out.Result != nil {
+		r := out.Result
+		fin.SessionID = r.SessionID
+		fin.OCRStatus = string(r.Status)
+		fin.Message = r.Message
+		fin.FilesReviewed = r.Summary.FilesReviewed
+		fin.CommentsCount = r.Summary.Comments
+		fin.TotalTokens = r.Summary.TotalTokens
+		if r.Manifest != nil {
+			fin.ElapsedMS = r.Manifest.ElapsedMS
+		} else {
+			fin.ElapsedMS = out.Duration.Milliseconds()
+		}
+	}
+	if raw, rerr := marshalResult(out); rerr == nil {
+		fin.ResultJSON = raw
+	}
+
+	// 状态判定：我们自己的状态机，不照抄 ocr。
+	switch {
+	case out.Canceled || (out.Result != nil && out.Result.IsCancelled()):
+		fin.Status = store.TaskCanceled
+		if fin.Message == "" {
+			fin.Message = "审查被中断"
+		}
+		if fin.ResultJSON != "" {
+			_ = e.persistFindings(ctx, task.ID, out.Result)
+		}
+		return e.finish(ctx, task, fin)
+	case runErr != nil:
+		fin.Status = store.TaskFailed
+		fin.Error = runErr.Error()
+		if out.Result != nil {
+			if desc := out.Result.RetryReport.FirstProviderError(); desc != "" {
+				fin.Error = desc
+			}
+		}
+		return e.finish(ctx, task, fin)
+	case out.Result != nil && out.Result.Status == ocr.StatusSkipped:
+		fin.Status = store.TaskCompleted
+		return e.finish(ctx, task, fin)
+	case out.Result != nil && out.Result.Status == ocr.StatusComplete:
+		fin.Status = store.TaskCompleted
+		return e.finish(ctx, task, fin)
+	default:
+		fin.Status = store.TaskFailed
+		if fin.Error == "" {
+			fin.Error = "ocr 报告审查失败"
+			if out.Result != nil {
+				if desc := out.Result.RetryReport.FirstProviderError(); desc != "" {
+					fin.Error = desc
+				}
+			}
+		}
+		return e.finish(ctx, task, fin)
+	}
+}
+
+// watchCancel 每 2 秒看一眼数据库里的取消标记。
+//
+// 为什么用轮询而不是通知：中断请求来自另一个进程（serve），
+// 单机场景下 2 秒的响应延迟换掉一整套通知机制是划算的。
+func (e *Engine) watchCancel(ctx context.Context, cancel context.CancelFunc, taskID string, stop <-chan struct{}) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-stop:
+			return
+		case <-t.C:
+			req, err := e.Store.IsCancelRequested(ctx, taskID)
+			if err == nil && req {
+				e.Log.Info("检测到中断请求，终止 ocr 子进程", "task", taskID)
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func (e *Engine) box() *secret.Box {
+	if e.Box != nil {
+		return e.Box
+	}
+	b, _ := secret.New(make([]byte, 32))
+	return b
+}
+
+// persistFindings 把 ocr 的 comments 转成 finding 落库。
+//
+// 注意：**全量入库**，严重度门禁只在分发阶段生效——
+// 这样调整阈值不需要重跑（重跑要烧 token）。
+func (e *Engine) persistFindings(ctx context.Context, taskID string, r *ocr.Result) error {
+	if r == nil {
+		return nil
+	}
+	prev, _ := e.Store.ListFindings(ctx, taskID)
+	prevFP := make(map[string]struct{}, len(prev))
+	for _, f := range prev {
+		prevFP[f.Fingerprint] = struct{}{}
+	}
+	return e.Store.ReplaceFindings(ctx, taskID, buildFindings(taskID, r.Comments, prevFP))
+}
+
+func (e *Engine) finish(ctx context.Context, task *store.Task, f store.TaskFinish) (*store.Task, error) {
+	if f.ResultJSON != "" {
+		if r, err := ocr.ParseResult([]byte(f.ResultJSON)); err == nil {
+			_ = e.persistFindings(ctx, task.ID, r)
+		}
+	}
+	if err := e.Store.FinishTask(ctx, task.ID, f); err != nil {
+		return nil, err
+	}
+	return e.Store.GetTask(ctx, task.ID)
+}
+
+func (e *Engine) fail(ctx context.Context, task *store.Task, msg string) (*store.Task, error) {
+	e.Log.Error("任务失败", "task", task.ID, "error", msg)
+	_ = e.Store.FinishTask(ctx, task.ID, store.TaskFinish{
+		Status: store.TaskFailed, Error: msg,
+	})
+	t, err := e.Store.GetTask(ctx, task.ID)
+	return t, err
+}
+
+func (e *Engine) finishCanceled(ctx context.Context, task *store.Task, msg string) (*store.Task, error) {
+	_ = e.Store.FinishTask(ctx, task.ID, store.TaskFinish{
+		Status: store.TaskCanceled, Message: msg,
+	})
+	return e.Store.GetTask(ctx, task.ID)
+}
+
+func (e *Engine) finishSkipped(ctx context.Context, task *store.Task, mergeBase, msg string) (*store.Task, error) {
+	_ = e.Store.FinishTask(ctx, task.ID, store.TaskFinish{
+		Status: store.TaskCompleted, MergeBaseSHA: mergeBase,
+		OCRStatus: string(ocr.StatusSkipped), Message: msg,
+	})
+	return e.Store.GetTask(ctx, task.ID)
+}
+
+func marshalResult(out *ocr.Outcome) (string, error) {
+	if out == nil || out.Result == nil {
+		return "", fmt.Errorf("无结果")
+	}
+	b, err := json.Marshal(out.Result)
+	return string(b), err
+}

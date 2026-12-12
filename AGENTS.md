@@ -1,0 +1,45 @@
+# OmniReview 协作约定
+
+## 项目定位
+
+自托管的 AI 代码审查**流程层**。审查引擎是外部二进制 `ocr`（Alibaba OpenCodeReview），
+本项目不重新实现审查，只补它缺的东西：PR 语义、幂等、覆盖率、门禁、中断续跑、回写。
+
+**主要工作量在流程层，不在审查引擎。** 审查引擎是下一行二进制的事。
+
+## 硬性约束
+
+1. **不照抄 `ocr` 的 `status`**。它会把人中断报成 `failed`。任务状态由 `review_task.status`
+   持有，判据见 `ocr.Result.IsCancelled()`。改动这块逻辑前先看
+   `internal/ocr/testdata/result_failed.json` 这份真实样本。
+2. **PR 审查范围必须由我们算 `merge-base`**。`ocr review --from X --to Y` 传分支名会走
+   merge-base 模式，传裸 SHA 就是两点 diff。直接传 `base_sha` 会把别人的提交算进本 PR。
+3. **finding 指纹不含行号**。以 `path + category + existing_code` 为锚。
+   把行号放进去会让「同一个问题」在下一轮变成「新问题」，收敛判定直接失效。
+4. **同一个 PR 只能有一条摘要评论**。靠 `<!-- omnireview:summary:... -->` marker 定位后 PATCH。
+   新增而不是更新，是噪音的最大来源。
+5. **行内评论必须先校验行号在 diff hunk 内**（`github.CommentableLines`）。不校验就是 422。
+6. **子进程环境用白名单，不用 `os.Environ()`**。worker 持有 GitHub token 与主密钥，
+   而 ocr 会把代码发给外部 LLM。
+7. **中断必须发 SIGTERM，不是 SIGKILL**。ocr 要靠它收尾落盘并写 session，
+   否则续跑退化成重跑。见 `ocr.Runner.Run` 里的 `cmd.Cancel`。
+8. **正常路径不做网络调用**。所有网络错误都要能在没有外网的环境里被定位到。
+
+## 测试约定
+
+- 断言尽量针对**真实产物**。`internal/ocr/testdata/` 里的 JSON 全是真跑出来的，
+  不是手写的；schema 一漂移就该炸。
+- 涉及并发/幂等的逻辑（claim、去重、取消）必须有 store 层测试。
+- 改分发渲染（`dispatch/render.go`）要保证「critical/high 展开、其余折叠」不退化。
+
+## 提交约定
+
+- 信息格式 `<type>(<scope>): <subject>`，一次提交聚焦一个变更。
+- 改 `ocr` 契约相关的代码时，同步更新 `README.md` 的「实测的 ocr 契约」一节。
+
+## 代码风格
+
+- 手写 SQL，不用 ORM：这里的查询都带并发语义（部分唯一索引、`BEGIN IMMEDIATE` claim），
+  ORM 会把它们藏起来。
+- 注释解释**为什么**，不复述代码在做什么。踩过的坑要写清后果。
+- 不引入前端构建链。面板是内嵌原生实现，后端 API 是契约，将来换 SPA 只替换 `internal/webui/dist/`。

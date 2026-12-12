@@ -1,0 +1,187 @@
+# OmniReview
+
+自托管的 AI 代码审查管理器。审查引擎用 [Alibaba OpenCodeReview](https://github.com/alibaba/open-code-review)（`ocr`），本项目补的是它缺的那一层：**PR 语义、幂等、覆盖率暴露、严重度门禁、中断续跑、评论回写**。
+
+```
+PR 事件 ──► serve（秒回 202）──► review_task 表 ──► worker（跑 ocr）──► PR 评论 / IM 通知
+               面板 API + 页面                          │
+                                                        └─► 结构化结果（供下游智能体消费）
+```
+
+## 它解决什么
+
+`ocr` 是一个**命令行 job**，不是服务。它自己搞不定这些东西：
+
+| 问题 | omni 的做法 |
+|---|---|
+| PR 的 base/head 语义 | 网关侧显式算 `merge-base(base, head)`，避免把无关提交算进审查范围 |
+| webhook 10 秒超时 vs 单次最久 45 分钟 | 入队 + 异步 worker，入口只做一次数据库写入 |
+| 同一次 push 被 webhook 和轮询各发现一次 | `UNIQUE(project_id, dedupe_key)`，谁先来谁建任务 |
+| 一个 PR 越审越多份摘要评论 | 摘要评论带 marker，重跑 `PATCH` 更新而不是新增 |
+| 行号不在 diff 内导致 GitHub 422 | 解析 patch 算出可评论行，落不进去的降级进摘要 |
+| AI 评论没人看（实测采纳率 0.9%–19.2%） | 只把 critical/high 打成行内评论，其余折叠；同一缺陷去重 |
+| 审查失败看不出原因 | 保留 `retry_report` / `coverage` / `manifest`，面板直接展示 |
+| 中断 = 白跑一遍 | SIGTERM 让 ocr 收尾落盘 + 保留 session，可 `--resume` 续跑 |
+
+## 部署形态
+
+**一个镜像，两个进程**（同一镜像不同 `command`）：
+
+| 进程 | 职责 | 为什么分开 |
+|---|---|---|
+| `serve` | webhook 入口、面板 API、面板页面 | 必须随时能秒回，`mem_limit: 512m` |
+| `worker` | 取队列、跑 ocr、回写评论与通知 | 单次最长 45 分钟、可能吃数 GB，`mem_limit: 4g`，崩了自动重启 |
+
+**OCR 不是第三个容器**。它是一个 `exec.Command` 子进程，跟着 worker 的信任域走——把它放进独立容器就需要挂 `docker.sock`，等于把宿主机 root 交给一个跑 LLM 生成代码的进程。
+
+### 快速开始
+
+```bash
+cp .env.example .env      # 填 OMNIREVIEW_WEBHOOK_SECRET 等
+docker compose up -d --build
+
+# 打开面板
+open http://127.0.0.1:7788
+```
+
+首次启动会在 `./data/master.key` 生成主密钥。**这个文件丢了，数据库里的所有令牌都解不开**，请一并备份。
+
+### 本地开发
+
+```bash
+make build
+./omnireview doctor                 # 自检：ocr / git / 数据库 / 凭据
+./omnireview serve                  # 终端 1
+./omnireview worker                 # 终端 2
+```
+
+## 配置
+
+分两层，界线很清楚：
+
+- **审查规则** → 放仓库里的 `.opencodereview/rule.json`，进 git、可 review、可版本化
+- **运维配置** → 放面板（数据库），因为里面是密钥：访问令牌、webhook 地址、门禁阈值
+
+启动层用环境变量（见 `omnireview help`），容器化时不需要烘焙 yaml。
+
+### 一个项目要配什么
+
+| 字段 | 说明 |
+|---|---|
+| `repo_url` | 克隆地址。内网裸仓库、GitHub、GHE 都行 |
+| `access_token` | 仓库读写令牌，落库前 AES-256-GCM 加密 |
+| `llm_profile_id` | 指向一份 LLM 配置（每项目可以不同模型） |
+| `effort` | `low`/`medium`/`high`，直接决定 ocr 的审查轮数与超时（15/30/45 分钟） |
+| `concurrency` | 子任务并发，**建议 2**；默认 8 会打爆 provider 限流 |
+| `report_severity` | ≥ 此级别才回写**行内评论**（默认 `high`） |
+| `notify_severity` | ≥ 此级别才发 **IM 通知**（默认 `high`） |
+| `dispatch_json` | 分发渠道，见下 |
+
+```jsonc
+[
+  {"channel": "pr_summary",      "enabled": true},
+  {"channel": "pr_line_comment", "enabled": true},
+  {"channel": "wecom",  "url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...", "enabled": true},
+  {"channel": "webhook","url": "http://127.0.0.1:9000/fix", "secret": "hmac-key", "enabled": false}
+]
+```
+
+> 注意：**严重度门禁只在分发阶段生效**，所有 finding 都会入库。所以调阈值不需要重跑审查（重跑要烧 token）。
+
+## API
+
+面板和管理接口都在 `/api` 下；配了 `OMNIREVIEW_ADMIN_TOKEN` 时需要 `Authorization: Bearer <token>`。
+
+### 任务生命周期
+
+```
+POST /api/tasks         创建 → queued
+GET  /api/tasks/{id}    查状态
+GET  /api/tasks/{id}/result   取实际审查结果与信息
+POST /api/tasks/{id}/cancel   中断（排队中=立即；执行中=置标记，数秒内终止子进程）
+POST /api/tasks/{id}/resume   续跑（复用 ocr session，不重复消耗已完成的文件）
+POST /api/tasks/{id}/redispatch  只重发评论/通知，不重跑审查
+```
+
+创建任务：
+
+```jsonc
+// PR 审查（幂等键 = project + head_sha）
+POST /api/tasks
+{ "project_id": "prj_x", "kind": "pr_review", "pr_number": 12,
+  "head_sha": "a1b2c3...", "base_ref": "master", "head_ref": "feat/x" }
+
+// 不基于 PR 的代码审查
+{ "project_id": "prj_x", "kind": "code_review", "head_sha": "abc123" }  // 单提交
+{ "project_id": "prj_x", "kind": "code_review", "ref": "feat/x", "base_ref": "master" }  // 分支范围
+{ "project_id": "prj_x", "kind": "code_review" }  // 工作区
+```
+
+任务状态只有五种，由本项目持有（**不照抄 ocr 的 status**）：`queued` / `running` / `completed` / `failed` / `canceled`。
+
+### 结果
+
+`GET /api/tasks/{id}/result` 返回：
+
+```jsonc
+{
+  "task":       { "status": "completed", "session_id": "...", "tokens": 22242, ... },
+  "findings":   [ { "path", "start_line", "severity", "category", "content",
+                    "existing_code", "suggestion_code", "fingerprint", "is_new" } ],
+  "coverage":   { "selected": 8, "completed": 8, "failed": 0, "excluded": 0 },
+  "incomplete_files": 0,
+  "dispatches": [ { "channel": "pr_summary", "status": "ok" } ],
+  "ocr":        { "summary": {...}, "manifest": {...}, "retry_report": {...} }
+}
+```
+
+`coverage.incomplete_files > 0` 意味着**这次结论不代表全量代码**——面板和 PR 摘要都会显式警告，不要忽略它。
+
+### 入站 webhook
+
+```
+POST /webhook/github      头：X-GitHub-Event: pull_request
+                         签名：X-Hub-Signature-256（配了 OMNIREVIEW_WEBHOOK_SECRET 才校验）
+```
+
+只处理 `opened` / `synchronize` / `reopened`。其它 action 一律 200 丢弃（GitHub 会对非 2xx 反复重投）。
+
+## 实测的 ocr 契约
+
+这些结论来自对本项目锁定版本（v1.14.12）的**实际运行**，不是文档推测。样本保存在 `internal/ocr/testdata/`。
+
+**输出 JSON 顶层**：`status` / `llm` / `message` / `summary` / `tool_calls` / `comments` / `groups` / `session_id` / `manifest` / `retry_report`
+
+**单条 finding（`comments[]`）**：`path` `content` `suggestion_code` `existing_code` `start_line` `end_line` `category` `severity` `thinking`
+
+三个容易踩的坑：
+
+1. **`status` 不区分「被中断」和「失败」**。中断时它报 `status: "failed"`，只在 `message` 里带 `(cancelled)`。真正的判据在 `retry_report`：中断是 `error_class="cancelled"` / `failure_phase="context"`，provider 故障是 `error_class="provider"` / `failure_phase="http"`。
+2. **没有 finding 级 `fingerprint`，也没有 `rule_id`**。`manifest.coverage[].fingerprint` 是**文件级**的。所以收敛用的指纹得自己算：`path + category + existing_code`，**不含行号**（否则开发智能体修一行，后面的问题全都变成「新问题」）。
+3. **会对同一缺陷重复输出**。实测一次 8 文件审查出了 32 条 comment，实际只有 16 个缺陷。不去重会同时污染行内评论、摘要统计和收敛判定。
+
+**模型端点**走环境变量，每次调用独立注入（所以不同项目可以用不同模型）：`OCR_LLM_URL`（**要带 `/v1`**）、`OCR_LLM_TOKEN`、`OCR_LLM_MODEL`、`OCR_LLM_PROTOCOL`。
+`OCR_LLM_PROTOCOL` 不设会默认打 `/v1/messages`，对着 OpenAI 兼容网关表现为 **404**——这个 404 很容易被误读成「API key 无效」。
+
+**中断**：`ocr` 收到 SIGTERM 后仍会把已得结果落盘，并在 stderr 给出 `--resume <session_id>`。所以中断是**暂停**而不是丢弃。本项目为此专门把 `cmd.Cancel` 从默认的 SIGKILL 改成 SIGTERM——否则拿不到 session，续跑就变成了重跑。
+
+## 目录结构
+
+```
+cmd/omnireview/        命令行入口：serve / worker / doctor
+internal/ocr/          ocr 子进程调用、JSON 契约、指纹、git 范围计算
+internal/store/        SQLite schema 与查询（手写 SQL，无 ORM）
+internal/review/       任务创建、执行引擎、finding 归一
+internal/dispatch/     评论/通知渲染与投递
+internal/github/       最小 GitHub 客户端 + diff 行映射
+internal/api/          webhook 入站与面板 REST
+internal/webui/        内嵌面板（无构建链）
+internal/worker/       worker 主循环
+```
+
+## 已知限制
+
+- 增量审查尚未实现：同一 PR 多次 push 会重审整个 `merge-base..head` 范围（省心但费 token）。
+- SARIF 上传未接（私有仓库的 Code Scanning 需要额外授权）。
+- 修复闭环（把结果推给开发智能体、防死循环收敛判定、配额封顶）是第二期，数据模型里的 `is_new` / `fingerprint` / `pr_state.fix_rounds` 已经为它留好了位置。
+- 面板为单用户、无 RBAC，定位是内网个人/小团队自用。

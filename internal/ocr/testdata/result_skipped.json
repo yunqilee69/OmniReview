@@ -1,0 +1,53 @@
+{
+  "status": "skipped",
+  "llm": {
+    "model": "deepseek-v4.1-flash"
+  },
+  "message": "Review skipped: no items were selected.",
+  "summary": {
+    "files_reviewed": 0,
+    "comments": 0,
+    "total_tokens": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "elapsed": "0s"
+  },
+  "tool_calls": {
+    "total": 0,
+    "by_tool": {},
+    "failure": 0,
+    "failure_by_tool": {},
+    "failure_details": []
+  },
+  "comments": [],
+  "session_id": "9b58180c-22e7-4da7-8a54-9c6ff4115001",
+  "manifest": {
+    "schema_version": "ocr.run-manifest/v1",
+    "run_id": "9b58180c-22e7-4da7-8a54-9c6ff4115001",
+    "operation": "review",
+    "terminal_state": "skipped",
+    "repository": {},
+    "input": {
+      "mode": "workspace",
+      "resolved_base": "5508f5bd640d4d017412c46ca851192678cb3c59",
+      "source_artifact_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "execution": {
+      "ocr_version": "v1.14.12",
+      "model": "deepseek-v4.1-flash",
+      "configured_concurrency": 2,
+      "max_tool_request_times": 100,
+      "rule_config_sha256": "77361ee3e7a3ab0b4ab3b6fbe56c09c7c02e83722fcce12db220c2af88cd9d4e",
+      "runtime_config_sha256": "983417745146bd1f003eda10d0f5cc0b17934a3b5106d03805d4e44dcac8a300"
+    },
+    "coverage": {
+      "selected": [],
+      "completed": [],
+      "reused": [],
+      "failed": [],
+      "waived": [],
+      "excluded": []
+    },
+    "elapsed_ms": 15
+  }
+}

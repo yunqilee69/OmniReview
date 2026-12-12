@@ -1,0 +1,587 @@
+{
+  "status": "complete",
+  "llm": {
+    "model": "glm-5.3"
+  },
+  "message": "Review complete: 16 finding(s) across 8 selected item(s).",
+  "summary": {
+    "files_reviewed": 8,
+    "comments": 16,
+    "total_tokens": 115772,
+    "input_tokens": 110993,
+    "output_tokens": 4779,
+    "elapsed": "1m26s"
+  },
+  "tool_calls": {
+    "total": 13,
+    "by_tool": {
+      "code_comment": 8,
+      "code_search": 5
+    },
+    "failure": 0,
+    "failure_by_tool": {},
+    "failure_details": []
+  },
+  "comments": [
+    {
+      "path": "src/Svc2.java",
+      "content": "使用 `==` 比较字符串是比较引用而非内容，`s == \"ok\"` 只有在字符串常量池恰好返回同一实例时才为 true，对运行时构造的字符串（如 new String(\"ok\") 或拼接结果）会错误返回 false。应使用 `equals` 方法比较字符串内容。",
+      "suggestion_code": "    public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "    public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "thinking": "Two bugs: `i \u003c= a.length` → ArrayIndexOutOfBoundsException; `s == \"ok\"` string reference comparison. Report both.",
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc1.java",
+      "content": "String comparison with `==` compares references, not content. `s == \"ok\"` will return false even when `s` contains \"ok\" (e.g., constructed at runtime). Use `.equals()` instead, with a null check for safety.",
+      "suggestion_code": "public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc3.java",
+      "content": "String comparison uses `==` (reference equality) instead of `.equals()`. Since strings passed at runtime are typically not interned literals, this will almost always return false even when the content is \"ok\". Use `\"ok\".equals(s)` which is also null-safe.",
+      "suggestion_code": "    public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "    public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "thinking": "Both issues are consistent across files, but I only review Svc3.java (in review group).",
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc4.java",
+      "content": "使用 `==` 比较 String 是引用比较而非内容比较，即使 s 为 \"ok\" 也可能返回 false。应使用 `\"ok\".equals(s)` 或 `s.equals(\"ok\")`（推荐前者可避免 NPE）。",
+      "suggestion_code": "public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "thinking": "Two clear bugs: `i \u003c= a.length` causes ArrayIndexOutOfBounds, and `s == \"ok\"` string reference comparison.",
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc5.java",
+      "content": "String comparison uses == (reference equality) instead of equals; s == \"ok\" will be false for equal but distinct String instances.",
+      "suggestion_code": "public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc6.java",
+      "content": "Incorrect string comparison: `s == \"ok\"` compares object references rather than content. For String inputs created at runtime (not interned literals), this will return false even when the content is \"ok\". Use `equals` instead, ideally with the literal first to avoid NPE.",
+      "suggestion_code": "public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "thinking": "Two bugs: `i \u003c= a.length` off-by-one causes ArrayIndexOutOfBoundsException; `s == \"ok\"` string comparison with == instead of equals.",
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc7.java",
+      "content": "使用 == 比较字符串是比较引用而非内容，应使用 \"ok\".equals(s)，否则 isOk 几乎总是返回 false。",
+      "suggestion_code": "public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc8.java",
+      "content": "Incorrect string comparison: `s == \"ok\"` compares object references instead of content, which will almost always return false (especially for runtime-constructed strings). Use `\"ok\".equals(s)` to also avoid NPE when s is null.",
+      "suggestion_code": "public boolean isOk(String s) { return \"ok\".equals(s); }",
+      "existing_code": "public boolean isOk(String s) { return s == \"ok\"; }",
+      "start_line": 8,
+      "end_line": 8,
+      "thinking": "Two bugs: `i \u003c= a.length` off-by-one causing ArrayIndexOutOfBoundsException; and `s == \"ok\"` string reference comparison should use equals.",
+      "category": "bug",
+      "severity": "high"
+    },
+    {
+      "path": "src/Svc2.java",
+      "content": "循环边界条件错误：`i \u003c= a.length` 会导致数组越界（ArrayIndexOutOfBoundsException）。数组的有效索引范围是 0 到 a.length - 1，应使用 `i \u003c a.length`。",
+      "suggestion_code": "        for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "        for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "thinking": "Two bugs: `i \u003c= a.length` → ArrayIndexOutOfBoundsException; `s == \"ok\"` string reference comparison. Report both.",
+      "category": "bug",
+      "severity": "critical"
+    },
+    {
+      "path": "src/Svc1.java",
+      "content": "Off-by-one error: the loop condition `i \u003c= a.length` will access `a[a.length]`, which is out of bounds and will throw an ArrayIndexOutOfBoundsException on the last iteration. It should be `i \u003c a.length`.",
+      "suggestion_code": "for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "category": "bug",
+      "severity": "critical"
+    },
+    {
+      "path": "src/Svc3.java",
+      "content": "Loop boundary error: the condition `i \u003c= a.length` will access `a[a.length]`, which is out of bounds and throws ArrayIndexOutOfBoundsException. The loop should iterate while `i \u003c a.length`.",
+      "suggestion_code": "        for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "        for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "thinking": "Both issues are consistent across files, but I only review Svc3.java (in review group).",
+      "category": "bug",
+      "severity": "critical"
+    },
+    {
+      "path": "src/Svc4.java",
+      "content": "循环条件使用了 `i \u003c= a.length`，当 i == a.length 时会抛出 ArrayIndexOutOfBoundsException。应改为 `i \u003c a.length`。",
+      "suggestion_code": "for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "thinking": "Two clear bugs: `i \u003c= a.length` causes ArrayIndexOutOfBounds, and `s == \"ok\"` string reference comparison.",
+      "category": "bug",
+      "severity": "critical"
+    },
+    {
+      "path": "src/Svc5.java",
+      "content": "Array index out of bounds: loop condition uses `i \u003c= a.length` instead of `i \u003c a.length`, causing ArrayIndexOutOfBoundsException on the last iteration.",
+      "suggestion_code": "for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "category": "bug",
+      "severity": "critical"
+    },
+    {
+      "path": "src/Svc6.java",
+      "content": "Off-by-one boundary error: loop condition `i \u003c= a.length` will access a[a.length] when i equals the array length, causing ArrayIndexOutOfBoundsException on the final iteration. It should be `i \u003c a.length`.",
+      "suggestion_code": "for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "thinking": "Two bugs: `i \u003c= a.length` off-by-one causes ArrayIndexOutOfBoundsException; `s == \"ok\"` string comparison with == instead of equals.",
+      "category": "bug",
+      "severity": "critical"
+    },
+    {
+      "path": "src/Svc7.java",
+      "content": "循环边界错误：i \u003c= a.length 会导致 ArrayIndexOutOfBoundsException，应改为 i \u003c a.length。",
+      "suggestion_code": "for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "category": "bug",
+      "severity": "critical"
+    },
+    {
+      "path": "src/Svc8.java",
+      "content": "Off-by-one error: the loop condition uses `i \u003c= a.length`, which will access `a[a.length]` on the last iteration and throw an ArrayIndexOutOfBoundsException. It should be `i \u003c a.length`.",
+      "suggestion_code": "for (int i = 0; i \u003c a.length; i++) { t += a[i].length(); }",
+      "existing_code": "for (int i = 0; i \u003c= a.length; i++) { t += a[i].length(); }",
+      "start_line": 5,
+      "end_line": 5,
+      "thinking": "Two bugs: `i \u003c= a.length` off-by-one causing ArrayIndexOutOfBoundsException; and `s == \"ok\"` string reference comparison should use equals.",
+      "category": "bug",
+      "severity": "critical"
+    }
+  ],
+  "groups": [
+    {
+      "label": "src/Svc1.java",
+      "files": [
+        "src/Svc1.java"
+      ]
+    },
+    {
+      "label": "src/Svc2.java",
+      "files": [
+        "src/Svc2.java"
+      ]
+    },
+    {
+      "label": "src/Svc3.java",
+      "files": [
+        "src/Svc3.java"
+      ]
+    },
+    {
+      "label": "src/Svc4.java",
+      "files": [
+        "src/Svc4.java"
+      ]
+    },
+    {
+      "label": "src/Svc5.java",
+      "files": [
+        "src/Svc5.java"
+      ]
+    },
+    {
+      "label": "src/Svc6.java",
+      "files": [
+        "src/Svc6.java"
+      ]
+    },
+    {
+      "label": "src/Svc7.java",
+      "files": [
+        "src/Svc7.java"
+      ]
+    },
+    {
+      "label": "src/Svc8.java",
+      "files": [
+        "src/Svc8.java"
+      ]
+    }
+  ],
+  "resume": {
+    "resumed_from": "40b8889f-d6ab-40dd-a943-22f8c92bc58e",
+    "reused_files": 0,
+    "rerun_files": 8,
+    "previous_model": "glm-5.3",
+    "current_model": "glm-5.3"
+  },
+  "session_id": "eb556843-d4b6-4023-b011-5f6b3aebb3b4",
+  "manifest": {
+    "schema_version": "ocr.run-manifest/v1",
+    "run_id": "eb556843-d4b6-4023-b011-5f6b3aebb3b4",
+    "parent_run_id": "40b8889f-d6ab-40dd-a943-22f8c92bc58e",
+    "operation": "review",
+    "terminal_state": "complete",
+    "repository": {},
+    "input": {
+      "mode": "commit",
+      "requested_head": "HEAD",
+      "resolved_base": "5508f5bd640d4d017412c46ca851192678cb3c59",
+      "resolved_head": "6417fc73ce7406220234675261841687665f340a",
+      "exact_range": "5508f5bd640d4d017412c46ca851192678cb3c59..6417fc73ce7406220234675261841687665f340a",
+      "source_artifact_sha256": "502e150454fb6d442aa574c62992799340a461356537811170d445f10232b4f3"
+    },
+    "execution": {
+      "ocr_version": "v1.14.12",
+      "model": "glm-5.3",
+      "configured_concurrency": 2,
+      "max_tool_request_times": 100,
+      "rule_config_sha256": "77361ee3e7a3ab0b4ab3b6fbe56c09c7c02e83722fcce12db220c2af88cd9d4e",
+      "runtime_config_sha256": "da0d32bbd50a23c6f8857760ba8e299bc565b7cbb9e150cdd74004b6faff0024"
+    },
+    "coverage": {
+      "selected": [
+        {
+          "item_id": "0f4a479a035ec242bd516b7f3e593ca431227f2decd1c7b55429bd904f7a830f",
+          "path": "src/Svc2.java",
+          "fingerprint": "59924a325cd48fca518fcf78ba29099425e597cc8a6d9dac05cad4196a492d70"
+        },
+        {
+          "item_id": "103d970731e8814ef11daec067c5d5c81525dbd708510b7e99c7b3e662b99ff8",
+          "path": "src/Svc1.java",
+          "fingerprint": "aa8583ff0ee12510141d0a4455925c664c82b9788aa81ecc515500735ffc5c41"
+        },
+        {
+          "item_id": "2433baa8d117ff6c1fc334ac62ee370d1015a2121fc1f267f05fbac1779e90ff",
+          "path": "src/Svc8.java",
+          "fingerprint": "ad145b86028899a26e9eb6db5bdc53742c21a2e3494f57631ba477ec09372a3b"
+        },
+        {
+          "item_id": "6650573d9be80557c33ddf5e413ddc0918a70f38397a79edabf03df3a16c782b",
+          "path": "src/Svc4.java",
+          "fingerprint": "acf542ce37a2d4dfd382871f181fa1786ed80960d3f436eaf293b4ccb122151c"
+        },
+        {
+          "item_id": "6d48999ddb29b2895a29aad82d87a55b1039e0b39a4df2394a264477a2f988ac",
+          "path": "src/Svc7.java",
+          "fingerprint": "1a9dbacc2a9082fff62207603f91cb0e6eb0c0195ecf02505147e1740e08294b"
+        },
+        {
+          "item_id": "8d88fc80bd9a40b9f603c544e3b1f3fc64c71c55592b8d97ca9ac825e592dbdd",
+          "path": "src/Svc6.java",
+          "fingerprint": "0832cf072d53dc5f953f2b2d1ac4242376c242c4a9c2bd9a1ccae7911c4c381b"
+        },
+        {
+          "item_id": "9b1520caddbff9666f0ef73260b010083956cd05de22614ae66b4b184983e96a",
+          "path": "src/Svc5.java",
+          "fingerprint": "1b92f6eaaf3fd56311b0fccefbfcfa0ac62ad36d7564e28fbc639ebea2f8d507"
+        },
+        {
+          "item_id": "b503cb2245c55ce91be7d7cb9e9fc5fc44dfdd5b4d8b45e5c0b9efd42ca57cf9",
+          "path": "src/Svc3.java",
+          "fingerprint": "4dfe886396cc2593c40a24b163ec9d8b99ae782cc3d560bda6ff82ab537cddce"
+        }
+      ],
+      "completed": [
+        {
+          "item_id": "0f4a479a035ec242bd516b7f3e593ca431227f2decd1c7b55429bd904f7a830f",
+          "path": "src/Svc2.java",
+          "fingerprint": "59924a325cd48fca518fcf78ba29099425e597cc8a6d9dac05cad4196a492d70"
+        },
+        {
+          "item_id": "103d970731e8814ef11daec067c5d5c81525dbd708510b7e99c7b3e662b99ff8",
+          "path": "src/Svc1.java",
+          "fingerprint": "aa8583ff0ee12510141d0a4455925c664c82b9788aa81ecc515500735ffc5c41"
+        },
+        {
+          "item_id": "2433baa8d117ff6c1fc334ac62ee370d1015a2121fc1f267f05fbac1779e90ff",
+          "path": "src/Svc8.java",
+          "fingerprint": "ad145b86028899a26e9eb6db5bdc53742c21a2e3494f57631ba477ec09372a3b"
+        },
+        {
+          "item_id": "6650573d9be80557c33ddf5e413ddc0918a70f38397a79edabf03df3a16c782b",
+          "path": "src/Svc4.java",
+          "fingerprint": "acf542ce37a2d4dfd382871f181fa1786ed80960d3f436eaf293b4ccb122151c"
+        },
+        {
+          "item_id": "6d48999ddb29b2895a29aad82d87a55b1039e0b39a4df2394a264477a2f988ac",
+          "path": "src/Svc7.java",
+          "fingerprint": "1a9dbacc2a9082fff62207603f91cb0e6eb0c0195ecf02505147e1740e08294b"
+        },
+        {
+          "item_id": "8d88fc80bd9a40b9f603c544e3b1f3fc64c71c55592b8d97ca9ac825e592dbdd",
+          "path": "src/Svc6.java",
+          "fingerprint": "0832cf072d53dc5f953f2b2d1ac4242376c242c4a9c2bd9a1ccae7911c4c381b"
+        },
+        {
+          "item_id": "9b1520caddbff9666f0ef73260b010083956cd05de22614ae66b4b184983e96a",
+          "path": "src/Svc5.java",
+          "fingerprint": "1b92f6eaaf3fd56311b0fccefbfcfa0ac62ad36d7564e28fbc639ebea2f8d507"
+        },
+        {
+          "item_id": "b503cb2245c55ce91be7d7cb9e9fc5fc44dfdd5b4d8b45e5c0b9efd42ca57cf9",
+          "path": "src/Svc3.java",
+          "fingerprint": "4dfe886396cc2593c40a24b163ec9d8b99ae782cc3d560bda6ff82ab537cddce"
+        }
+      ],
+      "reused": [],
+      "failed": [],
+      "waived": [],
+      "excluded": []
+    },
+    "elapsed_ms": 85867
+  },
+  "retry_report": {
+    "schema_version": "ocr.llm-retry-report/v1",
+    "total_requests": 36,
+    "retried_requests": 3,
+    "total_retries": 15,
+    "recovered_requests": 2,
+    "failed_requests": 1,
+    "cancelled_requests": 0,
+    "requests": [
+      {
+        "logical_request_id": "93d95bba4c8fdbd22704e44a405ddfee84ce89997138d140b3adca9065ad0d3e",
+        "provider": "",
+        "model": "glm-5.3",
+        "file_path": "src/Svc2.java",
+        "task_type": "main_task",
+        "request_no": 1,
+        "outcome": "recovered",
+        "attempts": [
+          {
+            "attempt": 1,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "1d600cd2ea9bb987",
+            "duration_to_headers_ms": 20
+          },
+          {
+            "attempt": 2,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "4f8f022000cb5046",
+            "observed_backoff_ms": 481,
+            "duration_to_headers_ms": 5
+          },
+          {
+            "attempt": 3,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "b74edef599c62a2c",
+            "observed_backoff_ms": 987,
+            "duration_to_headers_ms": 5
+          },
+          {
+            "attempt": 4,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "cf29cee5d2705989",
+            "observed_backoff_ms": 1913,
+            "duration_to_headers_ms": 3
+          },
+          {
+            "attempt": 5,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "500b561abe441f29",
+            "observed_backoff_ms": 3751,
+            "duration_to_headers_ms": 2
+          },
+          {
+            "attempt": 6,
+            "outcome": "success",
+            "status_code": 200,
+            "request_id": "626d06e61ee2c947",
+            "observed_backoff_ms": 6768,
+            "duration_to_headers_ms": 3750
+          }
+        ]
+      },
+      {
+        "logical_request_id": "cc35102fa702606e7393bc9b844db2ef88df696305a2b28b52060593d6753dff",
+        "provider": "",
+        "model": "glm-5.3",
+        "file_path": "__grouping__",
+        "task_type": "grouping_task",
+        "request_no": 1,
+        "outcome": "failed",
+        "attempts": [
+          {
+            "attempt": 1,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "f3590b605d570cb4",
+            "duration_to_headers_ms": 1
+          },
+          {
+            "attempt": 2,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "020ae1f39753b1be",
+            "observed_backoff_ms": 405,
+            "duration_to_headers_ms": 5
+          },
+          {
+            "attempt": 3,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "5b8ddafbb8f22ccd",
+            "observed_backoff_ms": 766,
+            "duration_to_headers_ms": 3
+          },
+          {
+            "attempt": 4,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "6d5d1e7431f4426d",
+            "observed_backoff_ms": 1980,
+            "duration_to_headers_ms": 4
+          },
+          {
+            "attempt": 5,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "589f312c447bb404",
+            "observed_backoff_ms": 3309,
+            "duration_to_headers_ms": 3
+          },
+          {
+            "attempt": 6,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "403037eab2de5589",
+            "observed_backoff_ms": 7426,
+            "duration_to_headers_ms": 4
+          }
+        ]
+      },
+      {
+        "logical_request_id": "da7eae813cfe208ad7865ee6545d3c4d7afb2317daeaa88c2a329ae1fd327bf5",
+        "provider": "",
+        "model": "glm-5.3",
+        "file_path": "src/Svc1.java",
+        "task_type": "main_task",
+        "request_no": 1,
+        "outcome": "recovered",
+        "attempts": [
+          {
+            "attempt": 1,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "9e2552cd8cffc6ca",
+            "duration_to_headers_ms": 23
+          },
+          {
+            "attempt": 2,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "3f62f517deac08d3",
+            "observed_backoff_ms": 431,
+            "duration_to_headers_ms": 8
+          },
+          {
+            "attempt": 3,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "aedaaa1ce8b79fef",
+            "observed_backoff_ms": 784,
+            "duration_to_headers_ms": 5
+          },
+          {
+            "attempt": 4,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "b272d75055771d4d",
+            "observed_backoff_ms": 1842,
+            "duration_to_headers_ms": 3
+          },
+          {
+            "attempt": 5,
+            "outcome": "error",
+            "error_class": "provider",
+            "failure_phase": "http",
+            "status_code": 503,
+            "request_id": "ea8f835f82fef18c",
+            "observed_backoff_ms": 3146,
+            "duration_to_headers_ms": 15
+          },
+          {
+            "attempt": 6,
+            "outcome": "success",
+            "status_code": 200,
+            "request_id": "3213897d7b5e11b4",
+            "observed_backoff_ms": 6530,
+            "duration_to_headers_ms": 2507
+          }
+        ]
+      }
+    ]
+  }
+}

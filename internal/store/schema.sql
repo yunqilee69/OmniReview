@@ -1,0 +1,151 @@
+-- OmniReview schema (SQLite)
+-- 设计原则：所有唯一约束都是为了对抗「同一个变动被审查两次」，
+-- 因为 webhook 与轮询会同时发现同一次 push。
+
+CREATE TABLE IF NOT EXISTS llm_profile (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    base_url    TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    -- openai | anthropic
+    protocol    TEXT NOT NULL DEFAULT 'openai',
+    token_enc   TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL UNIQUE,
+    provider            TEXT NOT NULL DEFAULT 'github',
+    repo_full_name      TEXT NOT NULL,
+    repo_url            TEXT NOT NULL,
+    default_branch      TEXT NOT NULL DEFAULT 'main',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    access_token_enc    TEXT NOT NULL DEFAULT '',
+
+    -- 传给 ocr 的参数
+    llm_profile_id      TEXT NOT NULL DEFAULT '',
+    effort              TEXT NOT NULL DEFAULT 'medium',
+    concurrency         INTEGER NOT NULL DEFAULT 2,
+    timeout_min         INTEGER NOT NULL DEFAULT 15,
+    max_tokens_budget   INTEGER NOT NULL DEFAULT 0,
+    rule_path           TEXT NOT NULL DEFAULT '',
+    exclude             TEXT NOT NULL DEFAULT '',
+
+    -- 门禁：>= report_severity 才回写行级评论，>= notify_severity 才发通知
+    report_severity     TEXT NOT NULL DEFAULT 'high',
+    notify_severity     TEXT NOT NULL DEFAULT 'high',
+
+    -- JSON 数组：[{"channel":"pr_comment"},{"channel":"webhook","url":"..."}]
+    dispatch_json       TEXT NOT NULL DEFAULT '[]',
+
+    -- 第二期：自动修复
+    auto_fix            INTEGER NOT NULL DEFAULT 0,
+    max_fix_rounds      INTEGER NOT NULL DEFAULT 2,
+
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS review_task (
+    id                TEXT PRIMARY KEY,
+    project_id        TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    -- pr_review | code_review
+    kind              TEXT NOT NULL,
+    -- webhook | poll | manual | api
+    trigger_source    TEXT NOT NULL,
+    -- 非空时参与幂等唯一索引；为空表示「允许重复创建」（手动重跑）
+    dedupe_key        TEXT NOT NULL DEFAULT '',
+
+    pr_number         INTEGER NOT NULL DEFAULT 0,
+    title             TEXT NOT NULL DEFAULT '',
+    base_ref          TEXT NOT NULL DEFAULT '',
+    head_ref          TEXT NOT NULL DEFAULT '',
+    base_sha          TEXT NOT NULL DEFAULT '',
+    head_sha          TEXT NOT NULL DEFAULT '',
+    merge_base_sha    TEXT NOT NULL DEFAULT '',
+
+    -- queued | running | completed | failed | canceled
+    status            TEXT NOT NULL,
+    cancel_requested  INTEGER NOT NULL DEFAULT 0,
+
+    session_id        TEXT NOT NULL DEFAULT '',
+    ocr_status        TEXT NOT NULL DEFAULT '',
+    exit_code         INTEGER NOT NULL DEFAULT 0,
+    error             TEXT NOT NULL DEFAULT '',
+    message           TEXT NOT NULL DEFAULT '',
+
+    files_reviewed    INTEGER NOT NULL DEFAULT 0,
+    comments_count    INTEGER NOT NULL DEFAULT 0,
+    total_tokens      INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms        INTEGER NOT NULL DEFAULT 0,
+    -- 原始 JSON 全文，排障时不用回头找文件
+    result_json       TEXT NOT NULL DEFAULT '',
+
+    created_at        TEXT NOT NULL,
+    started_at        TEXT NOT NULL DEFAULT '',
+    finished_at       TEXT NOT NULL DEFAULT ''
+);
+
+-- 幂等：同一项目的同一个 head 只允许一条 PR 审查任务。
+-- 用部分索引，让 dedupe_key 为空的手动重跑不受约束。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_task_dedupe
+    ON review_task(project_id, dedupe_key) WHERE dedupe_key <> '';
+CREATE INDEX IF NOT EXISTS ix_task_queue ON review_task(status, created_at);
+CREATE INDEX IF NOT EXISTS ix_task_project ON review_task(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS finding (
+    id              TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL REFERENCES review_task(id) ON DELETE CASCADE,
+    path            TEXT NOT NULL,
+    start_line      INTEGER NOT NULL DEFAULT 0,
+    end_line        INTEGER NOT NULL DEFAULT 0,
+    severity        TEXT NOT NULL DEFAULT 'medium',
+    category        TEXT NOT NULL DEFAULT 'other',
+    content         TEXT NOT NULL DEFAULT '',
+    existing_code   TEXT NOT NULL DEFAULT '',
+    suggestion_code TEXT NOT NULL DEFAULT '',
+    -- 由 path+category+existing_code 归一得出，不含行号
+    fingerprint     TEXT NOT NULL DEFAULT '',
+    -- 相对上一轮是否新增（第二期收敛判定用）
+    is_new          INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS ix_finding_task ON finding(task_id);
+CREATE INDEX IF NOT EXISTS ix_finding_fp ON finding(fingerprint);
+
+CREATE TABLE IF NOT EXISTS dispatch (
+    id               TEXT PRIMARY KEY,
+    task_id          TEXT NOT NULL REFERENCES review_task(id) ON DELETE CASCADE,
+    -- pr_summary | pr_line_comment | webhook | wecom
+    channel          TEXT NOT NULL,
+    target           TEXT NOT NULL DEFAULT '',
+    idempotency_key  TEXT NOT NULL DEFAULT '',
+    -- pending | ok | failed | skipped
+    status           TEXT NOT NULL,
+    http_code        INTEGER NOT NULL DEFAULT 0,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    last_error       TEXT NOT NULL DEFAULT '',
+    -- 外部系统返回的 id：GitHub 评论 id、企业微信返回等，用于后续更新而不是新增
+    external_id      TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    UNIQUE(task_id, channel, target)
+);
+
+CREATE INDEX IF NOT EXISTS ix_dispatch_task ON dispatch(task_id);
+
+CREATE TABLE IF NOT EXISTS pr_state (
+    project_id          TEXT NOT NULL,
+    pr_number           INTEGER NOT NULL,
+    head_sha            TEXT NOT NULL DEFAULT '',
+    last_task_id        TEXT NOT NULL DEFAULT '',
+    -- 摘要评论的 GitHub id，重跑时 PATCH 更新，避免一个 PR 挂多份摘要
+    summary_comment_id  INTEGER NOT NULL DEFAULT 0,
+    fix_rounds          INTEGER NOT NULL DEFAULT 0,
+    converged           INTEGER NOT NULL DEFAULT 0,
+    last_fingerprints   TEXT NOT NULL DEFAULT '[]',
+    updated_at          TEXT NOT NULL,
+    PRIMARY KEY (project_id, pr_number)
+);

@@ -1,0 +1,202 @@
+{
+  "status": "failed",
+  "llm": {
+    "model": "glm-5.3"
+  },
+  "message": "Review failed (cancelled): 0 finding(s); 8 of 8 selected item(s) failed.",
+  "summary": {
+    "files_reviewed": 8,
+    "comments": 0,
+    "total_tokens": 293,
+    "input_tokens": 212,
+    "output_tokens": 81,
+    "elapsed": "6s"
+  },
+  "tool_calls": {
+    "total": 0,
+    "by_tool": {},
+    "failure": 0,
+    "failure_by_tool": {},
+    "failure_details": []
+  },
+  "comments": [],
+  "groups": [
+    {
+      "label": "Add service classes Svc1-Svc8",
+      "files": [
+        "src/Svc1.java",
+        "src/Svc2.java",
+        "src/Svc3.java",
+        "src/Svc4.java",
+        "src/Svc5.java",
+        "src/Svc6.java",
+        "src/Svc7.java",
+        "src/Svc8.java"
+      ]
+    }
+  ],
+  "session_id": "40b8889f-d6ab-40dd-a943-22f8c92bc58e",
+  "manifest": {
+    "schema_version": "ocr.run-manifest/v1",
+    "run_id": "40b8889f-d6ab-40dd-a943-22f8c92bc58e",
+    "operation": "review",
+    "terminal_state": "failed",
+    "repository": {},
+    "input": {
+      "mode": "commit",
+      "requested_head": "HEAD",
+      "resolved_base": "5508f5bd640d4d017412c46ca851192678cb3c59",
+      "resolved_head": "6417fc73ce7406220234675261841687665f340a",
+      "exact_range": "5508f5bd640d4d017412c46ca851192678cb3c59..6417fc73ce7406220234675261841687665f340a",
+      "source_artifact_sha256": "502e150454fb6d442aa574c62992799340a461356537811170d445f10232b4f3"
+    },
+    "execution": {
+      "ocr_version": "v1.14.12",
+      "model": "glm-5.3",
+      "configured_concurrency": 1,
+      "max_tool_request_times": 100,
+      "rule_config_sha256": "77361ee3e7a3ab0b4ab3b6fbe56c09c7c02e83722fcce12db220c2af88cd9d4e",
+      "runtime_config_sha256": "ac0c01facaf1ed1a2368368f44a58462eacb9ac5b493f56b4c9f390f75eec5c6"
+    },
+    "coverage": {
+      "selected": [
+        {
+          "item_id": "0f4a479a035ec242bd516b7f3e593ca431227f2decd1c7b55429bd904f7a830f",
+          "path": "src/Svc2.java",
+          "fingerprint": "59924a325cd48fca518fcf78ba29099425e597cc8a6d9dac05cad4196a492d70"
+        },
+        {
+          "item_id": "103d970731e8814ef11daec067c5d5c81525dbd708510b7e99c7b3e662b99ff8",
+          "path": "src/Svc1.java",
+          "fingerprint": "aa8583ff0ee12510141d0a4455925c664c82b9788aa81ecc515500735ffc5c41"
+        },
+        {
+          "item_id": "2433baa8d117ff6c1fc334ac62ee370d1015a2121fc1f267f05fbac1779e90ff",
+          "path": "src/Svc8.java",
+          "fingerprint": "ad145b86028899a26e9eb6db5bdc53742c21a2e3494f57631ba477ec09372a3b"
+        },
+        {
+          "item_id": "6650573d9be80557c33ddf5e413ddc0918a70f38397a79edabf03df3a16c782b",
+          "path": "src/Svc4.java",
+          "fingerprint": "acf542ce37a2d4dfd382871f181fa1786ed80960d3f436eaf293b4ccb122151c"
+        },
+        {
+          "item_id": "6d48999ddb29b2895a29aad82d87a55b1039e0b39a4df2394a264477a2f988ac",
+          "path": "src/Svc7.java",
+          "fingerprint": "1a9dbacc2a9082fff62207603f91cb0e6eb0c0195ecf02505147e1740e08294b"
+        },
+        {
+          "item_id": "8d88fc80bd9a40b9f603c544e3b1f3fc64c71c55592b8d97ca9ac825e592dbdd",
+          "path": "src/Svc6.java",
+          "fingerprint": "0832cf072d53dc5f953f2b2d1ac4242376c242c4a9c2bd9a1ccae7911c4c381b"
+        },
+        {
+          "item_id": "9b1520caddbff9666f0ef73260b010083956cd05de22614ae66b4b184983e96a",
+          "path": "src/Svc5.java",
+          "fingerprint": "1b92f6eaaf3fd56311b0fccefbfcfa0ac62ad36d7564e28fbc639ebea2f8d507"
+        },
+        {
+          "item_id": "b503cb2245c55ce91be7d7cb9e9fc5fc44dfdd5b4d8b45e5c0b9efd42ca57cf9",
+          "path": "src/Svc3.java",
+          "fingerprint": "4dfe886396cc2593c40a24b163ec9d8b99ae782cc3d560bda6ff82ab537cddce"
+        }
+      ],
+      "completed": [],
+      "reused": [],
+      "failed": [
+        {
+          "item_id": "0f4a479a035ec242bd516b7f3e593ca431227f2decd1c7b55429bd904f7a830f",
+          "path": "src/Svc2.java",
+          "fingerprint": "59924a325cd48fca518fcf78ba29099425e597cc8a6d9dac05cad4196a492d70",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        },
+        {
+          "item_id": "103d970731e8814ef11daec067c5d5c81525dbd708510b7e99c7b3e662b99ff8",
+          "path": "src/Svc1.java",
+          "fingerprint": "aa8583ff0ee12510141d0a4455925c664c82b9788aa81ecc515500735ffc5c41",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        },
+        {
+          "item_id": "2433baa8d117ff6c1fc334ac62ee370d1015a2121fc1f267f05fbac1779e90ff",
+          "path": "src/Svc8.java",
+          "fingerprint": "ad145b86028899a26e9eb6db5bdc53742c21a2e3494f57631ba477ec09372a3b",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        },
+        {
+          "item_id": "6650573d9be80557c33ddf5e413ddc0918a70f38397a79edabf03df3a16c782b",
+          "path": "src/Svc4.java",
+          "fingerprint": "acf542ce37a2d4dfd382871f181fa1786ed80960d3f436eaf293b4ccb122151c",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        },
+        {
+          "item_id": "6d48999ddb29b2895a29aad82d87a55b1039e0b39a4df2394a264477a2f988ac",
+          "path": "src/Svc7.java",
+          "fingerprint": "1a9dbacc2a9082fff62207603f91cb0e6eb0c0195ecf02505147e1740e08294b",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        },
+        {
+          "item_id": "8d88fc80bd9a40b9f603c544e3b1f3fc64c71c55592b8d97ca9ac825e592dbdd",
+          "path": "src/Svc6.java",
+          "fingerprint": "0832cf072d53dc5f953f2b2d1ac4242376c242c4a9c2bd9a1ccae7911c4c381b",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        },
+        {
+          "item_id": "9b1520caddbff9666f0ef73260b010083956cd05de22614ae66b4b184983e96a",
+          "path": "src/Svc5.java",
+          "fingerprint": "1b92f6eaaf3fd56311b0fccefbfcfa0ac62ad36d7564e28fbc639ebea2f8d507",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        },
+        {
+          "item_id": "b503cb2245c55ce91be7d7cb9e9fc5fc44dfdd5b4d8b45e5c0b9efd42ca57cf9",
+          "path": "src/Svc3.java",
+          "fingerprint": "4dfe886396cc2593c40a24b163ec9d8b99ae782cc3d560bda6ff82ab537cddce",
+          "classification": "cancelled",
+          "reason": "file review was cancelled"
+        }
+      ],
+      "waived": [],
+      "excluded": []
+    },
+    "run_failure": {
+      "classification": "cancelled",
+      "reason": "review was cancelled"
+    },
+    "elapsed_ms": 5930
+  },
+  "retry_report": {
+    "schema_version": "ocr.llm-retry-report/v1",
+    "total_requests": 2,
+    "retried_requests": 0,
+    "total_retries": 0,
+    "recovered_requests": 0,
+    "failed_requests": 0,
+    "cancelled_requests": 1,
+    "requests": [
+      {
+        "logical_request_id": "17c152a4c7740ee2b80c56ca4a310beb6220c4beb82f63d3544edd7a7d6743fd",
+        "provider": "",
+        "model": "glm-5.3",
+        "file_path": "src/Svc1.java,src/Svc2.java,src/Svc3.java,src/Svc4.java,src/Svc5.java,src/Svc6.java,src/Svc7.java,src/Svc8.java",
+        "task_type": "main_task",
+        "request_no": 1,
+        "outcome": "cancelled",
+        "attempts": [
+          {
+            "attempt": 1,
+            "outcome": "error",
+            "error_class": "cancelled",
+            "failure_phase": "context",
+            "duration_to_headers_ms": 2630
+          }
+        ]
+      }
+    ]
+  }
+}
