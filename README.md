@@ -88,6 +88,89 @@ make build
 
 > 注意：**严重度门禁只在分发阶段生效**，所有 finding 都会入库。所以调阈值不需要重跑审查（重跑要烧 token）。
 
+## 审查规则是怎么进去的
+
+提示词由 ocr 自己拼装，本项目只注入参数。一次请求的实际结构是两条 message：
+
+```
+messages[0] role=system   2571 字符   全局固定（角色 / 怎么读 diff / 必须调 task_done）
+messages[1] role=user     每次渲染：
+    <other_changed_files>  同批次其他改动文件（只给名字）
+    <review_files>         本组文件的 unified diff
+    Current time in the real world: ...
+    <user_task>
+      ### Requirement Background (Optional)   ← --background 落这里
+      ### Review Checklist                    ← 规则落这里
+      Now please review the code changes ...
+```
+
+所以要区分三件事：
+
+| 段 | 是否按项目变 | 怎么定制 |
+|---|---|---|
+| system prompt | 不变，全局唯一 | 改不了（写死在 ocr 里） |
+| **Review Checklist** | **按文件路径变，不按项目变** | `.opencodereview/rule.json` |
+| Requirement Background | 每次不同 | 面板里发起审查时填 |
+
+### 语言规则不用配，自动按路径匹配
+
+内置 70 份规则按 glob 命中，互相独立：
+
+```
+a.py        → **/*.{py,pyi,ipynb}      rule_docs/python.md
+b.go        → **/*.go                   rule_docs/go.md
+C.java      → **/*.java                 rule_docs/java.md
+mapper.xml  → **/*{mapper,dao}*.xml     rule_docs/mapper_dao_xml.md   ← MyBatis 专用
+pom.xml     → **/pom.xml                rule_docs/pom_xml.md
+app.ts      → **/*.{ts,js,tsx,jsx,...}  rule_docs/ts_js_tsx_jsx.md
+```
+
+一个 Java 仓库里混着 Java + MyBatis XML + SQL + workflow yml 时，**同一次审查会同时应用 4 套不同清单**。这比「一个项目一套规则」更准确，所以 Python / Java / Go 三个项目不需要任何配置差异。
+
+### 项目级规则
+
+只写本项目的特殊规范，格式：
+
+```jsonc
+{
+  "rules": [
+    {
+      "path": "**/*.java",              // glob，相对仓库根
+      "rule": "#### 团队强制\n- Service 层禁止拼 SQL，必须走 Mapper",
+      "merge_system_rule": true          // true=叠加内置；false=替换内置
+    }
+  ]
+}
+```
+
+两个入口，**建议二选一**：
+
+| 入口 | 适用 | 注意 |
+|---|---|---|
+| 仓库内 `<repo>/.opencodereview/rule.json` | 首选。随代码走、可 review、可版本化 | 需要能改仓库 |
+| 面板 → 项目 → 项目级审查规则 | 没权限改仓库，或想临时加严 | **会把仓库那份盖掉** |
+
+> 实测优先级：`--rule`（面板）> 项目 `.opencodereview/rule.json` > 全局 `~/.opencodereview/rule.json` > 内置。
+> 面板一旦配了规则，worker 就会传 `--rule`，仓库内的 rule.json 随之失效。留空才会回落到仓库。
+
+`merge_system_rule` 缺省按 `true` 处理——设成 `false` 会替换掉内置 70 份规则积累的检查项，几乎总是意外。
+
+### 一个必须防的坑
+
+ocr 对 **JSON 语法错误**会报错，但对 **结构写错（字段名错、层级错）是静默忽略**：
+规则无声退回内置，你以为生效了，其实什么都没加。所以本项目在保存时就校验
+（`ocr.NormalizeRuleJSON`，拒绝未知字段、空 rules、缺 path/rule），
+并提供干跑校验：
+
+```bash
+POST /api/projects/{id}/rules/check
+{ "rules_json": "...", "files": ["src/A.java", ".github/workflows/ci.yml"] }
+→ { "matches": [{ "file": "src/A.java", "source": "Custom (--rule)", "pattern": "**/*.java" },
+                { "file": ".github/workflows/ci.yml", "source": "System built-in", ... }] }
+```
+
+`source` 是 `System built-in` 就说明规则没命中，回头检查 glob。
+
 ## 面板
 
 三个一级页面：

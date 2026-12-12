@@ -82,13 +82,20 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		return e.fail(ctx, task, "准备仓库失败: "+err.Error())
 	}
 
+	// 项目级规则：面板里配的优先，其次显式路径，最后交给仓库自己管
+	rulePath, cleanupRules, rerr := materializeRules(proj)
+	if rerr != nil {
+		return e.fail(ctx, task, rerr.Error())
+	}
+	defer cleanupRules()
+
 	spec := ocr.Spec{
 		RepoDir:         dir,
 		Effort:          proj.Effort,
 		Concurrency:     proj.Concurrency,
 		TimeoutMin:      proj.TimeoutMin,
 		MaxTokensBudget: proj.MaxTokensBudget,
-		RulePath:        proj.RulePath,
+		RulePath:        rulePath,
 		Exclude:         proj.Exclude,
 		Background:      task.Background,
 		Resume:          task.SessionID, // 续跑

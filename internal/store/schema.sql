@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS project (
     timeout_min         INTEGER NOT NULL DEFAULT 15,
     max_tokens_budget   INTEGER NOT NULL DEFAULT 0,
     rule_path           TEXT NOT NULL DEFAULT '',
+    -- 面板里直接编辑的项目级规则（.opencodereview/rule.json 的内容）。
+    -- 非空时由 worker 落成临时文件传给 ocr --rule，优先级高于仓库内的 rule.json。
+    rules_json          TEXT NOT NULL DEFAULT '',
     exclude             TEXT NOT NULL DEFAULT '',
 
     -- 门禁：>= report_severity 才回写行级评论，>= notify_severity 才发通知

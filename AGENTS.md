@@ -28,7 +28,12 @@
    新功能归到这三页里（任务详情不算一级入口，从项目或日志点进去）。
 10. **时间过滤必须带小数秒**。库里是 RFC3339Nano，`...T00:00:00Z` 与 `...T00:00:00.123Z`
    在字符串字典序上是反的，会静默漏数据。
-11. **`[hidden]` 必须显式兜底**（`display:none !important`）。任何给容器写了
+11. **项目规则必须在保存时校验**。ocr 对 rule.json 的结构错误是**静默忽略**的
+    （只有 JSON 语法错误才报错），不拦住就会让用户以为规则生效。见 `ocr.NormalizeRuleJSON`。
+12. **配了面板规则就不要指望仓库的 `.opencodereview/rule.json`**。实测优先级
+    `--rule` > Project > Global > Built-in；只有 `rules_json` 为空时才不传 `--rule`。
+13. **`merge_system_rule` 缺省归一为 true**。设成 false 会替换掉内置 70 份规则。
+14. **`[hidden]` 必须显式兜底**（`display:none !important`）。任何给容器写了
    `display:flex/grid` 的类都会盖掉 UA 样式表的 `[hidden]`，弹窗空壳会永久挂在页面上。
 
 ## 测试约定

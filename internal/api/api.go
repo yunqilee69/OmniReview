@@ -58,6 +58,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/projects", s.handleListProjects)
 		r.Get("/projects/{id}/branches", s.handleProjectBranches)
 		r.Get("/projects/{id}/pulls", s.handleProjectPulls)
+		r.Post("/projects/{id}/rules/check", s.handleCheckRules)
 		r.Post("/projects", s.handleUpsertProject)
 		r.Get("/projects/{id}", s.handleGetProject)
 		r.Delete("/projects/{id}", s.handleDeleteProject)
@@ -188,6 +189,7 @@ type projectReq struct {
 	Concurrency     int    `json:"concurrency"`
 	TimeoutMin      int    `json:"timeout_min"`
 	MaxTokensBudget int    `json:"max_tokens_budget"`
+	RulesJSON       string `json:"rules_json"`
 	RulePath        string `json:"rule_path"`
 	Exclude         string `json:"exclude"`
 	ReportSeverity  string `json:"report_severity"`
@@ -207,6 +209,13 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name 与 repo_url 必填")
 		return
 	}
+	// 项目规则必须在这里就校验：ocr 对结构错误是静默忽略的，
+	// 不在这里拦住，用户会以为规则生效了，实际什么都没加。
+	normalizedRules, rerr := ocr.NormalizeRuleJSON(req.RulesJSON)
+	if rerr != nil {
+		writeErr(w, http.StatusBadRequest, "项目规则无效："+rerr.Error())
+		return
+	}
 	p := &store.Project{
 		ID: req.ID, Name: req.Name, Provider: orDefault(req.Provider, "github"),
 		RepoFullName: req.RepoFullName, RepoURL: req.RepoURL,
@@ -216,7 +225,9 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		Effort:          orDefault(req.Effort, s.settingOr(r, store.SetDefaultEffort, "medium")),
 		Concurrency:     defaultInt(req.Concurrency, s.settingInt(r, store.SetDefaultConcurr, 2)),
 		TimeoutMin:      defaultInt(req.TimeoutMin, s.settingInt(r, store.SetDefaultTimeout, 15)),
-		MaxTokensBudget: req.MaxTokensBudget, RulePath: req.RulePath, Exclude: req.Exclude,
+		MaxTokensBudget: req.MaxTokensBudget,
+		RulesJSON:       normalizedRules,
+		RulePath:        req.RulePath, Exclude: req.Exclude,
 		ReportSeverity: orDefault(req.ReportSeverity, "high"),
 		NotifySeverity: orDefault(req.NotifySeverity, "high"),
 		DispatchJSON:   orDefault(req.DispatchJSON, "[]"),

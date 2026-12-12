@@ -213,6 +213,9 @@ async function viewProjectDetail(id) {
         <div>模型：<span style="color:var(--fg)">${esc(llmName(llm, proj.llm_profile_id))}</span></div>
         <div>门禁：<span style="color:var(--fg)">评论 ≥${esc(proj.report_severity)} · 通知 ≥${esc(proj.notify_severity)}</span></div>
         <div>effort：<span style="color:var(--fg)">${esc(proj.effort)}</span> · 并发 <span style="color:var(--fg)">${proj.concurrency}</span></div>
+        <div>项目规则：${proj.rules_json
+          ? `<span style="color:var(--ok)">${(JSON.parse(proj.rules_json).rules || []).length} 条（面板配置）</span>`
+          : '<span>沿用仓库 .opencodereview/rule.json</span>'}</div>
       </div>
     </div>
 
@@ -825,6 +828,29 @@ function projectForm(p, llm, onDone) {
     <label>排除规则（gitignore 风格，逗号分隔）</label>
     <input id="pExclude" value="${esc(p.exclude || '')}" placeholder="**/generated/*,**/node_modules/*,**/*.min.js">
 
+    <label style="margin-top:20px">项目级审查规则（rule.json）</label>
+    <div class="hint" style="margin:0 0 8px">
+      内置的 70 份语言规则会按文件路径自动匹配（<code>*.java</code> 走 java 规则、
+      <code>*.py</code> 走 python 规则），<strong>不需要在这里配</strong>。
+      这里只写本项目的特殊规范。留空则沿用仓库里的 <code>.opencodereview/rule.json</code>。
+    </div>
+    <textarea id="pRules" style="min-height:132px" placeholder='{
+  "rules": [
+    {
+      "path": "**/*.java",
+      "rule": "#### 团队强制规范\n- 数据访问一律走 MyBatis Mapper，禁止在 Service 里拼 SQL\n- DTO 禁止直接返回实体类",
+      "merge_system_rule": true
+    }
+  ]
+}'>${esc(p.rules_json || '')}</textarea>
+    <div class="hint" id="pRulesSummary"></div>
+    <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
+      <input id="pRuleFiles" placeholder="校验用文件路径，逗号分隔，例如 src/A.java,src/b.py"
+             style="flex:1;min-width:220px">
+      <button class="sm" id="pRuleCheck" type="button">校验规则命中</button>
+    </div>
+    <div id="pRuleResult"></div>
+
     <details style="margin-top:16px">
       <summary>高级：分发渠道与自动修复</summary>
       <label>分发渠道（JSON）</label>
@@ -847,6 +873,58 @@ function projectForm(p, llm, onDone) {
 
   $('#modal').hidden = false;
   $('#pClose').onclick = () => { $('#modal').hidden = true; };
+
+  const rulesSummary = () => {
+    const box = $('#pRulesSummary');
+    const raw = $('#pRules').value.trim();
+    if (!raw) { box.textContent = '未配置 —— 沿用仓库内 .opencodereview/rule.json（如果你放了的话）'; return; }
+    try {
+      const rf = JSON.parse(raw);
+      const arr = rf.rules || [];
+      const paths = arr.map(x => x.path).filter(Boolean);
+      const replaces = arr.some(x => x.merge_system_rule === false);
+      box.innerHTML = `${arr.length} 条规则，覆盖：<span class="mono">${esc(paths.join(' / ') || '（无 path）')}</span>`
+        + (replaces
+            ? ' <span style="color:var(--critical)">· 含 merge_system_rule=false，会替换内置规则</span>'
+            : ' · 与内置规则叠加');
+    } catch (e) {
+      box.innerHTML = `<span style="color:var(--critical)">JSON 解析失败：${esc(e.message)}</span>`;
+    }
+  };
+  $('#pRules').addEventListener('input', rulesSummary);
+  rulesSummary();
+
+  $('#pRuleCheck').onclick = async () => {
+    const box = $('#pRuleResult');
+    const files = $('#pRuleFiles').value.split(',').map(x => x.trim()).filter(Boolean);
+    if (!files.length) { toast('先填几个文件路径才能校验', true); return; }
+    if (!p.id) { toast('先保存项目，再校验规则', true); return; }
+    box.innerHTML = '<div class="hint">校验中……</div>';
+    try {
+      const r = await api(`/projects/${encodeURIComponent(p.id)}/rules/check`, {
+        method: 'POST',
+        body: JSON.stringify({ rules_json: $('#pRules').value.trim(), files }),
+      });
+      box.innerHTML = `
+        <table style="margin-top:8px;font-size:12.5px">
+          <thead><tr><th>文件</th><th>命中来源</th><th>pattern</th></tr></thead>
+          <tbody>${r.matches.map(m => `
+            <tr>
+              <td class="mono">${esc(m.file)}</td>
+              <td>${m.error
+                    ? `<span style="color:var(--critical)">${esc(m.error.slice(0, 120))}</span>`
+                    : (m.source && m.source.indexOf('built-in') >= 0
+                        ? `<span style="color:var(--medium)">${esc(m.source)}</span>`
+                        : `<span style="color:var(--ok)">${esc(m.source)}</span>`)}</td>
+              <td class="mono">${esc(m.pattern || '—')}</td>
+            </tr>`).join('')}</tbody>
+        </table>
+        <div class="hint">${esc(r.note)}</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="warn" style="margin-top:8px">${esc(e.message)}</div>`;
+    }
+  };
+
   $('#pSave').onclick = async () => {
     const name = $('#pName').value.trim();
     const url = $('#pURL').value.trim();
@@ -864,6 +942,7 @@ function projectForm(p, llm, onDone) {
       report_severity: $('#pReport').value,
       notify_severity: $('#pNotify').value,
       exclude: $('#pExclude').value.trim(),
+      rules_json: $('#pRules').value.trim(),
       dispatch_json: $('#pDispatch').value.trim() || '[]',
       auto_fix: $('#pAutoFix').value === '1',
       max_fix_rounds: Number($('#pMaxRounds').value) || 2,

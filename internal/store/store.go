@@ -68,6 +68,7 @@ func Open(path string) (*Store, error) {
 func (s *Store) migrate() error {
 	alters := []struct{ table, column, ddl string }{
 		{"review_task", "background", "ALTER TABLE review_task ADD COLUMN background TEXT NOT NULL DEFAULT ''"},
+		{"project", "rules_json", "ALTER TABLE project ADD COLUMN rules_json TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range alters {
 		has, err := s.hasColumn(a.table, a.column)
@@ -165,7 +166,7 @@ func (s *Store) ListLLMProfiles(ctx context.Context) ([]LLMProfile, error) {
 
 const projectCols = `id,name,provider,repo_full_name,repo_url,default_branch,enabled,
 	access_token_enc,llm_profile_id,effort,concurrency,timeout_min,max_tokens_budget,
-	rule_path,exclude,report_severity,notify_severity,dispatch_json,auto_fix,
+	rules_json,rule_path,exclude,report_severity,notify_severity,dispatch_json,auto_fix,
 	max_fix_rounds,created_at,updated_at`
 
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
@@ -173,7 +174,7 @@ func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var enabled, autoFix int
 	if err := sc.Scan(&p.ID, &p.Name, &p.Provider, &p.RepoFullName, &p.RepoURL,
 		&p.DefaultBranch, &enabled, &p.AccessTokenEnc, &p.LLMProfileID, &p.Effort,
-		&p.Concurrency, &p.TimeoutMin, &p.MaxTokensBudget, &p.RulePath, &p.Exclude,
+		&p.Concurrency, &p.TimeoutMin, &p.MaxTokensBudget, &p.RulesJSON, &p.RulePath, &p.Exclude,
 		&p.ReportSeverity, &p.NotifySeverity, &p.DispatchJSON, &autoFix,
 		&p.MaxFixRounds, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
@@ -195,7 +196,7 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO project(`+projectCols+`)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, provider=excluded.provider,
 			repo_full_name=excluded.repo_full_name, repo_url=excluded.repo_url,
@@ -204,13 +205,14 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 			llm_profile_id=excluded.llm_profile_id, effort=excluded.effort,
 			concurrency=excluded.concurrency, timeout_min=excluded.timeout_min,
 			max_tokens_budget=excluded.max_tokens_budget, rule_path=excluded.rule_path,
+			rules_json=excluded.rules_json,
 			exclude=excluded.exclude, report_severity=excluded.report_severity,
 			notify_severity=excluded.notify_severity, dispatch_json=excluded.dispatch_json,
 			auto_fix=excluded.auto_fix, max_fix_rounds=excluded.max_fix_rounds,
 			updated_at=excluded.updated_at`,
 		p.ID, p.Name, p.Provider, p.RepoFullName, p.RepoURL, p.DefaultBranch,
 		b2i(p.Enabled), p.AccessTokenEnc, p.LLMProfileID, p.Effort, p.Concurrency,
-		p.TimeoutMin, p.MaxTokensBudget, p.RulePath, p.Exclude, p.ReportSeverity,
+		p.TimeoutMin, p.MaxTokensBudget, p.RulesJSON, p.RulePath, p.Exclude, p.ReportSeverity,
 		p.NotifySeverity, p.DispatchJSON, b2i(p.AutoFix), p.MaxFixRounds,
 		p.CreatedAt, p.UpdatedAt)
 	return err

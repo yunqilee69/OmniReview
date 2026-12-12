@@ -60,6 +60,7 @@ type Project struct {
 	Concurrency     int    `json:"concurrency"`
 	TimeoutMin      int    `json:"timeout_min"`
 	MaxTokensBudget int    `json:"max_tokens_budget"`
+	RulesJSON       string `json:"rules_json"`
 	RulePath        string `json:"rule_path"`
 	Exclude         string `json:"exclude"`
 
