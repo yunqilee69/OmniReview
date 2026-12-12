@@ -129,6 +129,11 @@ textarea { font-family: var(--mono); font-size: 12.5px; min-height: 70px; resize
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0 16px; }
 .row-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
 
+/* 必须显式兜底：.modal 用了 display:flex，而类选择器的 display 会盖掉
+   UA 样式表里的 [hidden]{display:none}，于是 <div id="modal" hidden> 照样可见，
+   页面中央就永远挂着一个空的圆角框。 */
+[hidden] { display: none !important; }
+
 .toast {
   position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
   background: var(--bg-3); border: 1px solid var(--line);

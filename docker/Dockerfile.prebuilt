@@ -1,0 +1,49 @@
+# 预编译镜像：用于 Docker Hub 不可达 / 离线 / 内网环境。
+#
+# 与根目录 Dockerfile 的差别只有一处——它不需要 golang 基础镜像，
+# 因为 Go 二进制是同架构交叉编译好带进来的。基础镜像用哪个都行，
+# 只要带 alpine 包管理器；这里默认用本地已有的 alpine:latest。
+#
+# 用法（在包含本目录的构建上下文根执行）：
+#   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
+#       -o dist/omnireview-linux-amd64 ./cmd/omnireview
+#   curl -fsSL -o dist/opencodereview-linux-amd64 \
+#       https://github.com/alibaba/open-code-review/releases/download/v1.14.12/opencodereview-linux-amd64
+#   docker build -f docker/Dockerfile.prebuilt -t omnireview:0.1.0 .
+
+ARG BASE_IMAGE=alpine:latest
+FROM ${BASE_IMAGE}
+
+# git 是必需品（ocr 要读 git 历史）；tini 负责把 SIGTERM 转给 omnireview，
+# 再经 cmd.Cancel 转给 ocr —— 这是「中断可续跑」链路的第一环。
+RUN apk add --no-cache git ca-certificates tzdata tini su-exec \
+    && rm -rf /var/cache/apk/*
+
+# 二进制必须已经按目标架构编译好，并校验 sha256
+ARG OCR_SHA256=233f436d90f22e5e38e01a5dc62f61516f34285a887de696253ebdff3475731f
+COPY dist/opencodereview-linux-amd64 /usr/local/bin/ocr
+RUN echo "${OCR_SHA256}  /usr/local/bin/ocr" | sha256sum -c - \
+    && chmod +x /usr/local/bin/ocr \
+    && ocr --version
+
+COPY dist/omnireview-linux-amd64 /usr/local/bin/omnireview
+RUN chmod +x /usr/local/bin/omnireview && omnireview version
+
+RUN addgroup -g 10001 -S app && adduser -u 10001 -S app -G app \
+    && mkdir -p /data && chown -R app:app /data
+
+# 入口脚本先修 /data 属主（bind mount 时宿主属主不是 10001），
+# 再 su-exec 降权。所以这里**不写 USER**：需要 root 起步才能改属主。
+COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+ENV OMNIREVIEW_DATA_DIR=/data \
+    OMNIREVIEW_ADDR=0.0.0.0:7788 \
+    OMNIREVIEW_OCR_BIN=/usr/local/bin/ocr \
+    OMNIREVIEW_OCR_HOME=/data/ocr-home \
+    TZ=Asia/Shanghai
+
+VOLUME ["/data"]
+EXPOSE 7788
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
+CMD ["/usr/local/bin/omnireview", "serve"]

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -35,21 +36,41 @@ type Credential struct {
 	Token    string
 }
 
+// normalizeRepoURL 把本地绝对路径改写成 file:// URL。
+//
+// 原因：`git clone --filter=blob:none /path/to/repo` 会告警
+// "`--filter` is ignored in local clones; use file:// instead"，于是「只取需要的
+// blob」变成「全量取」，大仓上会慢一个量级。加 file:// 前缀即可让它走正常的传输路径。
+func normalizeRepoURL(url string) string {
+	if strings.HasPrefix(url, "file://") || strings.Contains(url, "://") {
+		return url
+	}
+	// scp 风格 git@host:path 不是本地路径
+	if strings.Contains(url, "@") && strings.Contains(url, ":") {
+		return url
+	}
+	if strings.HasPrefix(url, "/") || strings.HasPrefix(url, "./") || strings.HasPrefix(url, "../") {
+		return "file://" + url
+	}
+	return url
+}
+
 // Ensure 保证本地存在可用的仓库目录并完成一次 fetch。
 //
 // 凭据通过 GIT_CONFIG_* 环境变量注入，**不进 argv**——否则 token 会出现在
 // `ps`/`/proc/<pid>/cmdline` 里对同机所有用户可见。
 func (c *RepoCache) Ensure(ctx context.Context, repoURL string, cred Credential, refs ...string) (string, error) {
 	dir := c.Dir(repoURL)
+	cloneURL := normalizeRepoURL(repoURL)
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		if err := os.MkdirAll(c.Root, 0o755); err != nil {
 			return "", err
 		}
-		if _, err := runGit(ctx, "", cred, nil, "clone", "--filter=blob:none", "--no-checkout", "--quiet", repoURL, dir); err != nil {
+		if _, err := runGit(ctx, "", cred, nil, "clone", "--filter=blob:none", "--no-checkout", "--quiet", cloneURL, dir); err != nil {
 			return "", fmt.Errorf("clone %s: %w", repoURL, err)
 		}
 	} else {
-		if _, err := runGit(ctx, dir, cred, nil, "remote", "set-url", "origin", repoURL); err != nil {
+		if _, err := runGit(ctx, dir, cred, nil, "remote", "set-url", "origin", cloneURL); err != nil {
 			return "", err
 		}
 	}
@@ -110,16 +131,32 @@ func runGit(ctx context.Context, dir string, cred Credential, extraEnv []string,
 		"GIT_TERMINAL_PROMPT=0",
 		"HOME=" + os.Getenv("HOME"),
 	}
+
+	// 通过 GIT_CONFIG_* 环境变量注入 git 配置：**不进 argv**，
+	// 否则 token 会出现在 `ps` / `/proc/<pid>/cmdline` 里对同机所有用户可见。
+	var cfgKeys, cfgVals []string
+
+	// safe.directory：内网裸仓库常以 bind mount 挂进容器，属主是宿主的 uid，
+	// 而进程跑在 10001 —— git 会直接拒绝操作（detected dubious ownership）。
+	// 容器是一次性的、只读仓库，放行整个目录树是这里最实际的做法。
+	cfgKeys = append(cfgKeys, "safe.directory")
+	cfgVals = append(cfgVals, "*")
+
 	if cred.Token != "" {
 		user := cred.Username
 		if user == "" {
 			user = "x-access-token"
 		}
 		basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + cred.Token))
+		cfgKeys = append(cfgKeys, "http.extraheader")
+		cfgVals = append(cfgVals, "Authorization: Basic "+basic)
+	}
+
+	env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(len(cfgKeys)))
+	for i := range cfgKeys {
 		env = append(env,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http.extraheader",
-			"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic,
+			"GIT_CONFIG_KEY_"+strconv.Itoa(i)+"="+cfgKeys[i],
+			"GIT_CONFIG_VALUE_"+strconv.Itoa(i)+"="+cfgVals[i],
 		)
 	}
 	env = append(env, extraEnv...)

@@ -109,6 +109,13 @@ func (c *Config) normalize() {
 	if c.GitHub.APIBase == "" {
 		c.GitHub.APIBase = "https://api.github.com"
 	}
+
+	// 一律转成绝对路径。oci 的 ocr 会直接拒绝相对路径的 OCR_HOME
+	// （"cannot determine OCR home: OCR_HOME must be an absolute path"），
+	// 而 worker 里 git 与 ocr 的 cwd 会切到仓库目录，相对路径本来就是错的。
+	c.DataDir = abs(c.DataDir)
+	c.DBPath = abs(c.DBPath)
+	c.OCR.Home = abs(c.OCR.Home)
 	if c.Server.Addr == "" {
 		c.Server.Addr = "127.0.0.1:7788"
 	}
@@ -161,6 +168,17 @@ func (c *Config) EnsureDirs() error {
 // MasterKeyPath 返回主密钥文件位置。
 func (c *Config) MasterKeyPath() string {
 	return filepath.Join(c.DataDir, "master.key")
+}
+
+// abs 把路径转成绝对路径；转不了就原样返回。
+func abs(p string) string {
+	if p == "" {
+		return p
+	}
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
 }
 
 func parseInt(s string, def int) int {

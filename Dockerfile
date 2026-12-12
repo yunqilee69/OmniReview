@@ -21,7 +21,7 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/omnireview ./cmd/omnireview
 FROM alpine:3.21
 
 # git 是必需品（ocr 要读 git 历史），tini 负责把信号正确转给子进程
-RUN apk add --no-cache git ca-certificates tzdata tini curl
+RUN apk add --no-cache git ca-certificates tzdata tini su-exec curl
 
 # OpenCodeReview 的版本与校验和**固定在这里**。
 # 为什么不用 npm：npm wrapper 会在后台自动更新，同一个 tag 的镜像今天能跑、
@@ -42,10 +42,14 @@ RUN set -eux; \
 
 COPY --from=build /out/omnireview /usr/local/bin/omnireview
 
-# 非 root 运行。worker 会克隆并读取外部仓库，权限越小越好。
+# 进程以非 root 运行：worker 会克隆并读取外部仓库、把代码发给 LLM，权限越小越好。
+# 但 /data 常常是 bind mount（宿主属主不是 10001），所以由入口脚本先修属主再降权，
+# 因此这里**不写 USER**。
 RUN addgroup -g 10001 -S app && adduser -u 10001 -S app -G app \
     && mkdir -p /data && chown -R app:app /data
-USER 10001
+
+COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV OMNIREVIEW_DATA_DIR=/data \
     OMNIREVIEW_ADDR=0.0.0.0:7788 \
@@ -58,5 +62,5 @@ EXPOSE 7788
 
 # tini 作为 1 号进程：让我们发给容器的 SIGTERM 能传到 omnireview，
 # 再经 cmd.Cancel 传到 ocr —— 这是「中断可续跑」这条链路的第一环。
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/omnireview"]
-CMD ["serve"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
+CMD ["/usr/local/bin/omnireview", "serve"]

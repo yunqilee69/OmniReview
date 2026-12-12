@@ -104,11 +104,13 @@ func (d *Dispatcher) Dispatch(ctx context.Context, taskID string) error {
 		switch t.Channel {
 		case ChannelPRLineComment:
 			if gh == nil {
+				d.record(ctx, taskID, ChannelPRLineComment, "pr", "skipped", 0, d.noGitHubReason(hasPR, proj))
 				continue
 			}
 			inlineCount = d.postInline(ctx, gh, proj, task, reported)
 		case ChannelPRSummary:
 			if gh == nil {
+				d.record(ctx, taskID, ChannelPRSummary, "pr", "skipped", 0, d.noGitHubReason(hasPR, proj))
 				continue
 			}
 			d.upsertSummary(ctx, gh, proj, task, findings, inlineCount)
@@ -119,6 +121,18 @@ func (d *Dispatcher) Dispatch(ctx context.Context, taskID string) error {
 		}
 	}
 	return nil
+}
+
+// noGitHubReason 给出「为什么不回写 PR」的可读原因。
+// 不写清楚的话，code_review 任务在面板上看起来就像「跑完了但什么都没发生」。
+func (d *Dispatcher) noGitHubReason(hasPR bool, proj *store.Project) string {
+	if !hasPR {
+		return "该任务不是 PR 审查（没有 PR 号），跳过 PR 回写；如需回归 PR 请用 pr_review 类型"
+	}
+	if proj.AccessTokenEnc == "" {
+		return "项目未配置仓库访问令牌，无法回写 PR"
+	}
+	return "GitHub 客户端不可用"
 }
 
 // postInline 发一批行级评论，返回成功发出的条数。
