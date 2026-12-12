@@ -88,6 +88,23 @@ make build
 
 > 注意：**严重度门禁只在分发阶段生效**，所有 finding 都会入库。所以调阈值不需要重跑审查（重跑要烧 token）。
 
+## 面板
+
+三个一级页面：
+
+| 页面 | 内容 |
+|---|---|
+| **项目** | 卡片式项目列表（每张卡显示最近一次审查的状态与发现数）→ 点进项目详情 |
+| **日志** | 全部审查任务的查询页：项目 / 状态 / 类型 / 日期区间过滤，点行看详情 |
+| **配置** | 模型、Webhook（入站地址 + 验签密钥轮换）、新建项目默认值、访问令牌 |
+
+项目详情里可以直接发起审查，两种方式：
+
+- **按分支**：选基线分支 + 目标分支。范围会算成 `merge-base(基线, 目标)..目标`，基线分支上的无关提交不会混进来。
+- **按 MR**：选一个开放的 MR 或手填 MR 号。后端会向 GitHub 取该 MR 的 base/head 提交。
+
+发起时还可以填**本次审查的补充信息**，会作为 `--background` 传给 ocr。比让模型自己从 diff 猜「这次改动想干什么」准得多，尤其适合有规范约束的仓库。
+
 ## API
 
 面板和管理接口都在 `/api` 下；配了 `OMNIREVIEW_ADMIN_TOKEN` 时需要 `Authorization: Bearer <token>`。
@@ -114,6 +131,8 @@ POST /api/tasks
 // 不基于 PR 的代码审查
 { "project_id": "prj_x", "kind": "code_review", "head_sha": "abc123" }  // 单提交
 { "project_id": "prj_x", "kind": "code_review", "ref": "feat/x", "base_ref": "master" }  // 分支范围
+// 任何任务都可以带 background，作为审查依据
+// { "background": "这次是把租户字典和平台字典合并展示，重点看覆盖逻辑" }
 { "project_id": "prj_x", "kind": "code_review" }  // 工作区
 ```
 
@@ -136,6 +155,20 @@ POST /api/tasks
 ```
 
 `coverage.incomplete_files > 0` 意味着**这次结论不代表全量代码**——面板和 PR 摘要都会显式警告，不要忽略它。
+
+### 辅助接口（面板用）
+
+| 接口 | 用途 |
+|---|---|
+| `GET /api/projects/{id}/branches` | 列远端分支（`git ls-remote`，不产生本地副作用），供「按分支审查」选择 |
+| `GET /api/projects/{id}/pulls` | 列开放中的 MR，供「按 MR 审查」选择；无令牌时返回空列表 + 说明 |
+| `GET /api/settings` | 读运行期设置；密钥只回显掩码 |
+| `POST /api/settings` | 改 webhook 密钥（传 `"generate"` 自动生成）、公开地址、GitHub 基址、新建项目默认值 |
+
+`GET /api/tasks` 支持组合过滤：`project_id` / `status`（逗号分隔多值）/ `kind` / `since` / `until`（RFC3339）。
+
+> 时间边界必须带小数秒。库里存的是 RFC3339Nano（`2026-12-12T13:13:30.530215Z`），
+> 而 `2026-12-12T00:00:00Z` 里的 `Z` 在字典序上大于 `.`，按字符串比较会把同一天的记录错误排除。
 
 ### 入站 webhook
 

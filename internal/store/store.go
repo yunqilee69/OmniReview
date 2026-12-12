@@ -52,7 +52,54 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	if err := st.migrate(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf(" migrate: %w", err)
+	}
+	return st, nil
+}
+
+// migrate 处理「已有库新增列」的情况。
+//
+// schema.sql 用的是 CREATE TABLE IF NOT EXISTS，对已存在的表不会补列；
+// 而个人部署的库是长期演进的，不能要求用户删库重建（里面是真金白银的审查历史）。
+// 增加的列在这里逐条补，每条都要能重复执行。
+func (s *Store) migrate() error {
+	alters := []struct{ table, column, ddl string }{
+		{"review_task", "background", "ALTER TABLE review_task ADD COLUMN background TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, a := range alters {
+		has, err := s.hasColumn(a.table, a.column)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := s.db.Exec(a.ddl); err != nil {
+			return fmt.Errorf("%s.%s: %w", a.table, a.column, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) hasColumn(table, column string) (bool, error) {
+	rows, err := s.db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(n, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -212,7 +259,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 // ---------- review_task ----------
 
 const taskCols = `id,project_id,kind,trigger_source,dedupe_key,pr_number,title,
-	base_ref,head_ref,base_sha,head_sha,merge_base_sha,status,cancel_requested,
+	base_ref,head_ref,base_sha,head_sha,merge_base_sha,background,status,cancel_requested,
 	session_id,ocr_status,exit_code,error,message,files_reviewed,comments_count,
 	total_tokens,elapsed_ms,created_at,started_at,finished_at`
 
@@ -222,7 +269,7 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var kind, status string
 	if err := sc.Scan(&t.ID, &t.ProjectID, &kind, &t.TriggerSource, &t.DedupeKey,
 		&t.PRNumber, &t.Title, &t.BaseRef, &t.HeadRef, &t.BaseSHA, &t.HeadSHA,
-		&t.MergeBaseSHA, &status, &cancelReq, &t.SessionID, &t.OCRStatus,
+		&t.MergeBaseSHA, &t.Background, &status, &cancelReq, &t.SessionID, &t.OCRStatus,
 		&t.ExitCode, &t.Error, &t.Message, &t.FilesReviewed, &t.CommentsCount,
 		&t.TotalTokens, &t.ElapsedMS, &t.CreatedAt, &t.StartedAt, &t.FinishedAt); err != nil {
 		return nil, err
@@ -244,10 +291,10 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) (*Task, bool, error) {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO review_task(`+taskCols+`)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.ProjectID, string(t.Kind), t.TriggerSource, t.DedupeKey,
 		t.PRNumber, t.Title, t.BaseRef, t.HeadRef, t.BaseSHA, t.HeadSHA,
-		t.MergeBaseSHA, string(t.Status), b2i(t.CancelRequested), t.SessionID,
+		t.MergeBaseSHA, t.Background, string(t.Status), b2i(t.CancelRequested), t.SessionID,
 		t.OCRStatus, t.ExitCode, t.Error, t.Message, t.FilesReviewed,
 		t.CommentsCount, t.TotalTokens, t.ElapsedMS, t.CreatedAt, t.StartedAt,
 		t.FinishedAt)
@@ -294,9 +341,15 @@ func (s *Store) GetTaskResultJSON(ctx context.Context, id string) (string, error
 
 type TaskFilter struct {
 	ProjectID string
-	Status    string
-	Limit     int
-	Offset    int
+	// Status 支持逗号分隔的多值，例如 "queued,running"
+	Status string
+	// Kind 只支持精确匹配：pr_review | code_review
+	Kind string
+	// Since / Until 是 RFC3339 时间边界（含），用于日志页的日期过滤
+	Since  string
+	Until  string
+	Limit  int
+	Offset int
 }
 
 func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, int, error) {
@@ -307,8 +360,29 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, int, error
 		args = append(args, f.ProjectID)
 	}
 	if f.Status != "" {
-		where = append(where, "status=?")
-		args = append(args, f.Status)
+		parts := strings.Split(f.Status, ",")
+		phs := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if v := strings.TrimSpace(p); v != "" {
+				phs = append(phs, "?")
+				args = append(args, v)
+			}
+		}
+		if len(phs) > 0 {
+			where = append(where, "status IN ("+strings.Join(phs, ",")+")")
+		}
+	}
+	if f.Kind != "" {
+		where = append(where, "kind=?")
+		args = append(args, f.Kind)
+	}
+	if f.Since != "" {
+		where = append(where, "created_at>=?")
+		args = append(args, f.Since)
+	}
+	if f.Until != "" {
+		where = append(where, "created_at<=?")
+		args = append(args, f.Until)
 	}
 	cond := strings.Join(where, " AND ")
 	var total int

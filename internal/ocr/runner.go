@@ -52,6 +52,9 @@ type Spec struct {
 	MaxTokensBudget int
 	RulePath        string
 	Exclude         string
+	// Background 是需求/业务背景，作为额外的审查依据传给模型。
+	// 比让模型自己从 diff 猜「这个改动想干什么」准得多。
+	Background string
 }
 
 // Runner 执行 ocr 二进制。
@@ -113,6 +116,9 @@ func BuildArgs(s Spec, outputPath string) []string {
 	}
 	if s.Exclude != "" {
 		args = append(args, "--exclude", s.Exclude)
+	}
+	if s.Background != "" {
+		args = append(args, "--background", s.Background)
 	}
 	if s.Resume != "" {
 		args = append(args, "--resume", s.Resume)

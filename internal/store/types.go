@@ -111,6 +111,8 @@ type Task struct {
 	BaseSHA      string `json:"base_sha"`
 	HeadSHA      string `json:"head_sha"`
 	MergeBaseSHA string `json:"merge_base_sha"`
+	// Background 是本次审查的补充信息（需求背景、关注点），透传给 ocr --background
+	Background string `json:"background"`
 
 	Status          TaskStatus `json:"status"`
 	CancelRequested bool       `json:"cancel_requested"`

@@ -56,12 +56,17 @@ func (s *Server) Router() http.Handler {
 		r.Use(s.authAdmin)
 
 		r.Get("/projects", s.handleListProjects)
+		r.Get("/projects/{id}/branches", s.handleProjectBranches)
+		r.Get("/projects/{id}/pulls", s.handleProjectPulls)
 		r.Post("/projects", s.handleUpsertProject)
 		r.Get("/projects/{id}", s.handleGetProject)
 		r.Delete("/projects/{id}", s.handleDeleteProject)
 
 		r.Get("/llm-profiles", s.handleListLLM)
 		r.Post("/llm-profiles", s.handleUpsertLLM)
+
+		r.Get("/settings", s.handleGetSettings)
+		r.Post("/settings", s.handleUpdateSettings)
 
 		// 任务：创建 / 列表 / 状态 / 结果 / 中断 / 续跑 / 重发
 		r.Post("/tasks", s.handleCreateTask)
@@ -124,9 +129,11 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "读取请求体失败")
 		return
 	}
-	if s.Cfg.WebhookSecret != "" {
+	// secret 优先取面板里配的（可轮换），回落到启动层 env
+	secret := s.effectiveWebhookSecret(r)
+	if secret != "" {
 		sig := r.Header.Get("X-Hub-Signature-256")
-		if !verifyHMAC(body, sig, s.Cfg.WebhookSecret) {
+		if !verifyHMAC(body, sig, secret) {
 			writeErr(w, http.StatusUnauthorized, "签名校验失败")
 			return
 		}
@@ -204,9 +211,11 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		ID: req.ID, Name: req.Name, Provider: orDefault(req.Provider, "github"),
 		RepoFullName: req.RepoFullName, RepoURL: req.RepoURL,
 		DefaultBranch: orDefault(req.DefaultBranch, "main"),
-		LLMProfileID:  req.LLMProfileID, Effort: orDefault(req.Effort, "medium"),
-		Concurrency:     defaultInt(req.Concurrency, 2),
-		TimeoutMin:      defaultInt(req.TimeoutMin, 15),
+		LLMProfileID:  req.LLMProfileID,
+		// 「新建项目默认值」由配置页维护，逐级回落：请求 > 面板设置 > 硬编码默认
+		Effort:          orDefault(req.Effort, s.settingOr(r, store.SetDefaultEffort, "medium")),
+		Concurrency:     defaultInt(req.Concurrency, s.settingInt(r, store.SetDefaultConcurr, 2)),
+		TimeoutMin:      defaultInt(req.TimeoutMin, s.settingInt(r, store.SetDefaultTimeout, 15)),
 		MaxTokensBudget: req.MaxTokensBudget, RulePath: req.RulePath, Exclude: req.Exclude,
 		ReportSeverity: orDefault(req.ReportSeverity, "high"),
 		NotifySeverity: orDefault(req.NotifySeverity, "high"),
@@ -339,6 +348,8 @@ type createTaskReq struct {
 	HeadSHA  string `json:"head_sha"`
 	// code_review 用：审哪个 ref
 	Ref string `json:"ref"`
+	// Background 本次审查的补充信息（需求背景 / 关注点）
+	Background string `json:"background"`
 	// dedupe: 默认 true（幂等）；手动重跑传 false
 	Dedupe bool `json:"dedupe"`
 }
@@ -364,14 +375,24 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "pr_review 需要 pr_number")
 			return
 		}
-		// 没给 head_sha 时不能做幂等；此时退化为「允许重复」
+		// 允许只给 PR 号：面板里「手动选择 MR」就是这么用的。
+		// head_sha 是幂等键的组成部分，所以必须补齐后才建任务。
 		if req.HeadSHA == "" {
-			writeErr(w, http.StatusBadRequest, "pr_review 需要 head_sha（幂等键依赖它）")
-			return
+			pr, err := s.lookupPull(r.Context(), req.ProjectID, req.PRNumber)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest,
+					"无法获取该 MR 的信息（需要仓库访问令牌）："+err.Error())
+				return
+			}
+			req.Title = pr.Title
+			req.BaseRef = pr.Base.Ref
+			req.HeadRef = pr.Head.Ref
+			req.BaseSHA = pr.Base.SHA
+			req.HeadSHA = pr.Head.SHA
 		}
 		task, created, err := s.Svc.CreatePRTask(r.Context(), req.ProjectID,
 			req.PRNumber, req.Title, req.BaseRef, req.HeadRef,
-			req.BaseSHA, req.HeadSHA, "api")
+			req.BaseSHA, req.HeadSHA, req.Background, "api")
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -388,7 +409,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			key = "code:" + req.Ref + ":" + req.HeadSHA
 		}
 		task, created, err := s.Svc.CreateCodeTask(r.Context(), req.ProjectID,
-			req.Ref, req.BaseRef, req.HeadSHA, key, "api")
+			req.Ref, req.BaseRef, req.HeadSHA, req.Background, key, "api")
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -404,8 +425,12 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	ts, total, err := s.Store.ListTasks(r.Context(), store.TaskFilter{
-		ProjectID: q.Get("project_id"), Status: q.Get("status"),
-		Limit: limit, Offset: offset,
+		ProjectID: q.Get("project_id"),
+		Status:    q.Get("status"),
+		Kind:      q.Get("kind"),
+		Since:     q.Get("since"),
+		Until:     q.Get("until"),
+		Limit:     limit, Offset: offset,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -573,6 +598,26 @@ func notFoundOr(w http.ResponseWriter, err error) {
 		return
 	}
 	writeErr(w, http.StatusInternalServerError, err.Error())
+}
+
+// settingOr / settingInt 读面板里配置的默认值。
+func (s *Server) settingOr(r *http.Request, key, def string) string {
+	if v, err := s.Store.GetSetting(r.Context(), key); err == nil && strings.TrimSpace(v) != "" {
+		return v
+	}
+	return def
+}
+
+func (s *Server) settingInt(r *http.Request, key string, def int) int {
+	v, err := s.Store.GetSetting(r.Context(), key)
+	if err != nil || strings.TrimSpace(v) == "" {
+		return def
+	}
+	n, cerr := strconv.Atoi(strings.TrimSpace(v))
+	if cerr != nil || n <= 0 {
+		return def
+	}
+	return n
 }
 
 func orDefault(v, def string) string {

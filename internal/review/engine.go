@@ -90,6 +90,7 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		MaxTokensBudget: proj.MaxTokensBudget,
 		RulePath:        proj.RulePath,
 		Exclude:         proj.Exclude,
+		Background:      task.Background,
 		Resume:          task.SessionID, // 续跑
 	}
 	if task.SessionID == "" {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -81,6 +82,27 @@ func (c *RepoCache) Ensure(ctx context.Context, repoURL string, cred Credential,
 		}
 	}
 	return dir, nil
+}
+
+// ListRemoteBranches 列出远端分支名（不含 refs/heads/ 前缀）。
+//
+// 用 ls-remote 而不是读本地仓库：面板里选分支时可能还没 clone 过，
+// 也可能远端刚多了新分支。走 ls-remote 不产生本地副作用。
+func ListRemoteBranches(ctx context.Context, repoURL string, cred Credential) ([]string, error) {
+	out, err := runGit(ctx, "", cred, nil, "ls-remote", "--heads", "--refs", normalizeRepoURL(repoURL))
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		names = append(names, strings.TrimPrefix(fields[1], "refs/heads/"))
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // Resolve 把 ref 解析成完整 SHA。

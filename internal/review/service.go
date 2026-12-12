@@ -27,7 +27,7 @@ func NewID(prefix string) string {
 // 幂等键 = pr:<number>:<head_sha>。GitHub 的 webhook 会重投，
 // 轮询也会发现同一次 push；有了这个键，只有第一个请求能建出任务。
 func (s *Service) CreatePRTask(ctx context.Context, projectID string, prNumber int,
-	title, baseRef, headRef, baseSHA, headSHA, trigger string) (*store.Task, bool, error) {
+	title, baseRef, headRef, baseSHA, headSHA, background, trigger string) (*store.Task, bool, error) {
 
 	if strings.TrimSpace(headSHA) == "" {
 		return nil, false, fmt.Errorf("缺少 head_sha，无法创建幂等的审查任务")
@@ -44,6 +44,7 @@ func (s *Service) CreatePRTask(ctx context.Context, projectID string, prNumber i
 		HeadRef:       headRef,
 		BaseSHA:       baseSHA,
 		HeadSHA:       headSHA,
+		Background:    background,
 		Status:        store.TaskQueued,
 	}
 	task, created, err := s.Store.CreateTask(ctx, t)
@@ -58,7 +59,7 @@ func (s *Service) CreatePRTask(ctx context.Context, projectID string, prNumber i
 
 // CreateCodeTask 为「不基于 PR 的代码审查」建任务。
 // dedupeKey 传空表示允许重复（手动重跑），不参与幂等。
-func (s *Service) CreateCodeTask(ctx context.Context, projectID, ref, baseRef, headSHA, dedupeKey, trigger string) (*store.Task, bool, error) {
+func (s *Service) CreateCodeTask(ctx context.Context, projectID, ref, baseRef, headSHA, background, dedupeKey, trigger string) (*store.Task, bool, error) {
 	t := &store.Task{
 		ID:            NewID("tsk_"),
 		ProjectID:     projectID,
@@ -68,6 +69,7 @@ func (s *Service) CreateCodeTask(ctx context.Context, projectID, ref, baseRef, h
 		BaseRef:       baseRef,
 		HeadRef:       ref,
 		HeadSHA:       headSHA,
+		Background:    background,
 		Status:        store.TaskQueued,
 	}
 	return s.Store.CreateTask(ctx, t)
@@ -135,7 +137,7 @@ func (s *Service) HandlePRWebhook(ctx context.Context, raw []byte) (*store.Task,
 	}
 	task, created, err := s.CreatePRTask(ctx, proj.ID, ev.PullRequest.Number,
 		ev.PullRequest.Title, ev.PullRequest.Base.Ref, ev.PullRequest.Head.Ref,
-		ev.PullRequest.Base.SHA, ev.PullRequest.Head.SHA, "webhook")
+		ev.PullRequest.Base.SHA, ev.PullRequest.Head.SHA, "", "webhook")
 	return task, created, true, err
 }
 

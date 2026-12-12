@@ -231,3 +231,48 @@ func clip(s string, n int) string {
 	}
 	return s[:n] + "..."
 }
+
+// PullSummary 是 MR 选择列表用的精简结构。
+type PullSummary struct {
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	State   string `json:"state"`
+	Draft   bool   `json:"draft"`
+	HTMLURL string `json:"html_url"`
+	User    string `json:"user"`
+	BaseRef string `json:"base_ref"`
+	HeadRef string `json:"head_ref"`
+}
+
+// ListOpenPulls 列出开放中的 MR，供面板选择。
+func (c *Client) ListOpenPulls(ctx context.Context, owner, repo string) ([]PullSummary, error) {
+	var raw []struct {
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		State   string `json:"state"`
+		Draft   bool   `json:"draft"`
+		HTMLURL string `json:"html_url"`
+		User    struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		Head struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	p := fmt.Sprintf("/repos/%s/%s/pulls?state=open&per_page=50&sort=updated", owner, repo)
+	if err := c.do(ctx, http.MethodGet, p, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]PullSummary, 0, len(raw))
+	for _, r := range raw {
+		out = append(out, PullSummary{
+			Number: r.Number, Title: r.Title, State: r.State, Draft: r.Draft,
+			HTMLURL: r.HTMLURL, User: r.User.Login,
+			BaseRef: r.Base.Ref, HeadRef: r.Head.Ref,
+		})
+	}
+	return out, nil
+}

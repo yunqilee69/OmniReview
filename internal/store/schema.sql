@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS review_task (
     base_sha          TEXT NOT NULL DEFAULT '',
     head_sha          TEXT NOT NULL DEFAULT '',
     merge_base_sha    TEXT NOT NULL DEFAULT '',
+    -- 本次审查的补充信息（需求背景/关注点），透传给 ocr --background
+    background        TEXT NOT NULL DEFAULT '',
 
     -- queued | running | completed | failed | canceled
     status            TEXT NOT NULL,
@@ -148,4 +150,12 @@ CREATE TABLE IF NOT EXISTS pr_state (
     last_fingerprints   TEXT NOT NULL DEFAULT '[]',
     updated_at          TEXT NOT NULL,
     PRIMARY KEY (project_id, pr_number)
+);
+
+-- 运行期设置：面板可改的非敏感/可轮换配置，优先于启动层 env。
+-- 敏感值（仓库令牌、模型 token）不放这里，它们在 project / llm_profile 里单独加密。
+CREATE TABLE IF NOT EXISTS setting (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
 );
