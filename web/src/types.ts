@@ -155,3 +155,21 @@ export interface PullSummary {
   base_ref: string
   head_ref: string
 }
+
+export interface WorkerInstance {
+  id: string
+  host: string
+  pid: number
+  last_seen: string
+  age_seconds: number
+  online: boolean
+}
+
+/** /api/status：worker 存活 + 队列快照 + 一句人话结论 */
+export interface SystemStatus {
+  time: string
+  hint: string
+  offline_after_seconds: number
+  worker: { online: boolean; online_count: number; instances: WorkerInstance[] }
+  queue: { queued: number; waiting_retry: number; running: number; next_wake_at: string }
+}

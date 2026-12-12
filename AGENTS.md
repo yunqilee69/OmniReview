@@ -50,7 +50,10 @@
     内网 http 部署下必须走 `execCommand`，否则复制按钮静默失效。见 `lib/clipboard.ts`。
 21. **前端产物必须提交**。`internal/webui/dist/` 是 go:embed 的输入，漏提交会导致
     二进制里跑的是旧界面，而本地看不出问题。
-22. **antd 5.22 的 `Space` 没有 `styles.item`**，需要等宽列用普通 flex div，别传未知属性。（`display:none !important`）。任何给容器写了
+22. **必须保留全局基线样式**（`web/src/index.css` + `antd/dist/reset.css`）。antd 5 不再自动注入
+    reset，一旦丢掉 `body{margin:0;background:...}`，页面四周会露出浏览器默认的白色 8px 边。
+    引入顺序：先 `antd/dist/reset.css`，再 `./index.css`。
+23. **antd 5.22 的 `Space` 没有 `styles.item`**，需要等宽列用普通 flex div，别传未知属性。（`display:none !important`）。任何给容器写了
    `display:flex/grid` 的类都会盖掉 UA 样式表的 `[hidden]`，弹窗空壳会永久挂在页面上。
 
 ## 测试约定

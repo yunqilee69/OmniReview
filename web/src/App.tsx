@@ -10,6 +10,8 @@ import Logs from './views/Logs'
 import Config from './views/Config'
 import TaskDetail from './views/TaskDetail'
 import { tokenStore } from './api'
+import { useSystemStatus } from './lib/useSystemStatus'
+import { StatusBanner, StatusPill } from './components/StatusBar'
 
 const { Header, Content } = Layout
 
@@ -19,6 +21,7 @@ export default function App() {
   const { message } = AntApp.useApp()
   const [tkOpen, setTkOpen] = useState(false)
   const [tk, setTk] = useState(tokenStore.get())
+  const { status } = useSystemStatus()
 
   // 一级入口只有三个；任务详情是从项目/日志点进去的，归属到「日志」
   const selected = loc.pathname.startsWith('/tasks') ? '/logs' : `/${loc.pathname.split('/')[1] || 'projects'}`
@@ -64,10 +67,15 @@ export default function App() {
           ]}
         />
 
+        <StatusPill status={status} />
+
         <Button type="text" icon={<KeyOutlined />} onClick={() => setTkOpen(true)}>
           令牌
         </Button>
       </Header>
+
+      {/* 没有 worker 在线时必须显眼——否则用户会一直等一个没人执行的任务 */}
+      <StatusBanner status={status} />
 
       <Content style={{ padding: '24px', maxWidth: 1320, width: '100%', margin: '0 auto' }}>
         <Routes>

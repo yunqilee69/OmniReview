@@ -2,7 +2,7 @@
 // 由调用方直接 message.error()，不做二次翻译。
 
 import type {
-  BuiltinRule, LLMProfile, Project, PullSummary, RuleSet, Settings, Task, TaskResult,
+  BuiltinRule, LLMProfile, Project, PullSummary, RuleSet, Settings, SystemStatus, Task, TaskResult,
 } from './types'
 
 export interface RulesPreview {
@@ -61,6 +61,9 @@ const post = <T>(p: string, data?: unknown) =>
 const del = <T>(p: string) => req<T>(p, { method: 'DELETE' })
 
 export const api = {
+  // 运行状态（worker 是否在线、队列构成）
+  systemStatus: () => get<SystemStatus>('/status'),
+
   // 项目
   listProjects: () => get<Project[]>('/projects'),
   getProject: (id: string) => get<Project>(`/projects/${encodeURIComponent(id)}`),

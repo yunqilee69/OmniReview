@@ -359,7 +359,7 @@ POST /webhook/github      头：X-GitHub-Event: pull_request
 
 - **worker 每 5 秒写一次心跳**（`worker_heartbeat` 表）
 - `GET /api/status` 返回 `worker.online`、队列构成、以及一句人话结论 `hint`
-- 面板顶部有状态条：worker 离线 → 红色横幅写明「任务不会被取走」；
+- 面板顶部有状态条（实现在 `web/src/components/StatusBar.tsx`，每 10 秒轮询一次）：worker 离线 → 红色横幅写明「任务不会被取走」；
   有任务在退避等待 → 黄色横幅带下次重跑时间；正常执行 → 蓝色一行
 
 判定逻辑：

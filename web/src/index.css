@@ -1,0 +1,43 @@
+/* 全局基线。
+   antd 5 不再自动注入 reset，而面板的旧实现里那句 body{margin:0;background:...}
+   随迁移一起删掉了 —— 于是浏览器默认的 8px margin 与白色背景透出来，就是"白边"。
+   顺序要求：main.tsx 里先引 antd/dist/reset.css，再引本文件。 */
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #0f1115;
+  color: #e6e8ee;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 滚动条跟随暗色主题，否则 Windows / Linux 上会出现一条亮白滚动条 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3140 transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #2a3140;
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #364053;
+}
+
+/* 覆盖 antd 弹窗遮罩，避免浅色主题下透白 */
+.ant-modal-mask {
+  background: rgba(0, 0, 0, 0.62);
+}
