@@ -1,8 +1,12 @@
 // Package webui 内嵌管理面板。
 //
-// 刻意不引入前端构建链：面板只有三页（项目配置 / 审查历史 / 任务详情），
-// 内嵌原生 JS 足够，换来的是镜像里不需要 Node，也没有「今天 npm 装不上」的风险。
-// 后端 API 是稳定契约，将来要换成 React SPA 只需替换 dist/ 目录。
+// 前端源码在仓库的 web/ 目录（React 18 + antd 5 + TypeScript + Vite），
+// `npm run build` 产物直接落到本包的 dist/，再由 go:embed 打进二进制。
+//
+// 两条构建路径，都不需要在运行期装 Node：
+//   - 常规：`make web && make build`（dist 已提交进仓库，Go 侧无需 Node 也能编译）
+//   - 镜像：根目录 Dockerfile 用 node 阶段重建 dist，保证镜像与源码一致
+//   - 离线/内网：docker/Dockerfile.prebuilt 直接用提交好的 dist，连 node 基础镜像都不需要
 package webui
 
 import (

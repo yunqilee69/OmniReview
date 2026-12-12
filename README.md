@@ -196,20 +196,39 @@ POST /api/projects/{id}/rules/check
 
 ## 面板
 
-三个一级页面：
+React 18 + Ant Design 5 + TypeScript + Vite。三个一级页面：
 
 | 页面 | 内容 |
 |---|---|
 | **项目** | 卡片式项目列表（每张卡显示最近一次审查的状态与发现数）→ 点进项目详情 |
-| **日志** | 全部审查任务的查询页：项目 / 状态 / 类型 / 日期区间过滤，点行看详情 |
-| **配置** | 模型、Webhook（入站地址 + 验签密钥轮换）、新建项目默认值、访问令牌 |
+| **日志** | 全部审查任务的查询页：项目 / 状态 / 类型 / 日期区间过滤，分页，点行看详情 |
+| **配置** | 模型（含思考强度档位）、规则库、Webhook、新建项目默认值 |
 
-项目详情里可以直接发起审查，两种方式：
+项目详情里可以直接发起审查：
 
-- **按分支**：选基线分支 + 目标分支。范围会算成 `merge-base(基线, 目标)..目标`，基线分支上的无关提交不会混进来。
-- **按 MR**：选一个开放的 MR 或手填 MR 号。后端会向 GitHub 取该 MR 的 base/head 提交。
+- **按分支**：选基线 + 目标分支，范围算成 `merge-base(基线, 目标)..目标`，基线分支上的无关提交不会混进来
+- **按 MR**：选一个开放的 MR 或手填号码，后端向 GitHub 取该 MR 的 base/head 提交
+- 发起时还能填**本次审查的补充信息**，会作为 `--background` 传给 ocr
 
-发起时还可以填**本次审查的补充信息**，会作为 `--background` 传给 ocr。比让模型自己从 diff 猜「这次改动想干什么」准得多，尤其适合有规范约束的仓库。
+### 前端开发
+
+```bash
+cd web && npm ci
+npm run dev          # 起 Vite dev server，/api 与 /webhook 自动代理到 127.0.0.1:7788
+                     # 另开一个终端跑 ./omnireview serve
+```
+
+构建产物直接落到 `internal/webui/dist/`，再由 `go:embed` 打进二进制——**运行期不需要 Node**。
+
+| 场景 | 做法 | 需要什么 |
+|---|---|---|
+| 日常开发 | `npm run dev` | 本机 Node |
+| 出可执行文件 | `make web && make build` | 本机 Node（`dist` 已提交，改前端才需要） |
+| 常规镜像 | `docker compose up -d --build` | 能拉 `node:22-alpine`（Dockerfile 里有 Node 阶段重建 dist） |
+| 离线/内网镜像 | `docker compose -f docker-compose.prebuilt.yml up -d` | 只要本地有 `alpine`，用仓库里提交好的 `dist`，**连 Node 都不需要** |
+
+代码分层：`web/src/api.ts` 是唯一的网络出口（含令牌注入与错误解包），
+`web/src/types.ts` 与后端 JSON 一一对应——后端改字段名时这里会编译失败，这正是换到 TS 的收益。
 
 ## API
 

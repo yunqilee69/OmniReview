@@ -1,7 +1,20 @@
 # OmniReview —— 一个镜像，两个进程（serve / worker）。
 #
-# 刻意不装 Node：面板是不需要构建链的原生实现，已 embed 进二进制。
-# 镜像里只有静态二进制 + git + ocr，升级 OCR 版本只改下面两个 ARG。
+# 镜像里只有静态二进制 + git + ocr：面板由 Node 阶段构建好、embed 进 Go 二进制，
+# 运行期不需要 Node。升级 OCR 版本只改下面两个 ARG。
+#
+# 注意：本文件需要能拉 golang / node / alpine 三个基础镜像。
+# 内网或 Docker Hub 不可达时改用 docker/Dockerfile.prebuilt（用仓库里已提交的面板产物）。
+
+FROM node:22-alpine AS web
+WORKDIR /web
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+COPY web/package.json web/package-lock.json ./
+RUN npm config set registry "$NPM_REGISTRY" && npm ci --no-audit --no-fund
+COPY web/ ./
+# vite 的 outDir 配成 ../internal/webui/dist，所以产物落在 /internal/webui/dist
+RUN npm run build
+
 
 FROM golang:1.27-alpine AS build
 WORKDIR /src
@@ -14,6 +27,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+# 用 Node 阶段刚构建的面板覆盖仓库里已提交的产物，保证镜像与源码一致
+COPY --from=web /internal/webui/dist ./internal/webui/dist
 # 静态二进制：不依赖镜像里的 libc 版本
 RUN go build -trimpath -ldflags="-s -w" -o /out/omnireview ./cmd/omnireview
 

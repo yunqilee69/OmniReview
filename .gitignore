@@ -6,5 +6,9 @@ master.key
 # 构建产物
 /omnireview
 /dist/
+web/node_modules/
+web/dist/
 
 .DS_Store
+web/tsconfig.tsbuildinfo
+*.tsbuildinfo

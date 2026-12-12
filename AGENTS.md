@@ -43,7 +43,9 @@
     重试它们只会把同一个错误再撞 N 次，白白拖时间。见 `review.Classify`。
 18. **任务级重试必须有上限**（`project.max_attempts`，默认 3）。没有上限的重试
     与「一直卡住」只差一个循环。
-19. **`[hidden]` 必须显式兜底**（`display:none !important`）。任何给容器写了
+19. **前端产物必须提交**。`internal/webui/dist/` 是 go:embed 的输入，漏提交会导致
+    二进制里跑的是旧界面，而本地看不出问题。
+20. **antd 5.22 的 `Space` 没有 `styles.item`**，需要等宽列用普通 flex div，别传未知属性。（`display:none !important`）。任何给容器写了
    `display:flex/grid` 的类都会盖掉 UA 样式表的 `[hidden]`，弹窗空壳会永久挂在页面上。
 
 ## 测试约定
@@ -63,4 +65,6 @@
 - 手写 SQL，不用 ORM：这里的查询都带并发语义（部分唯一索引、`BEGIN IMMEDIATE` claim），
   ORM 会把它们藏起来。
 - 注释解释**为什么**，不复述代码在做什么。踩过的坑要写清后果。
-- 不引入前端构建链。面板是内嵌原生实现，后端 API 是契约，将来换 SPA 只替换 `internal/webui/dist/`。
+- 前端是 React 18 + antd 5 + TS + Vite，源码在 `web/`，产物落到 `internal/webui/dist/` 并 go:embed 进二进制。
+  **产物必须提交**——这样 `go build` 和离线镜像（`docker/Dockerfile.prebuilt`）都不需要 Node。
+- 改前端后要跑 `make web`（或 `cd web && npm run build`）并提交 `dist`，否则二进制里还是旧界面。

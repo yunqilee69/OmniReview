@@ -1,5 +1,8 @@
 # 预编译镜像：用于 Docker Hub 不可达 / 离线 / 内网环境。
 #
+# 面板产物（internal/webui/dist）已随仓库提交，所以这里既不需要 Node，
+# 也不需要 golang 基础镜像——只用一个本地已有的 alpine 即可。
+#
 # 与根目录 Dockerfile 的差别只有一处——它不需要 golang 基础镜像，
 # 因为 Go 二进制是同架构交叉编译好带进来的。基础镜像用哪个都行，
 # 只要带 alpine 包管理器；这里默认用本地已有的 alpine:latest。
