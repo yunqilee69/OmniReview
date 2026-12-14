@@ -16,17 +16,39 @@ import (
 	"strings"
 )
 
-//go:embed dist
+//go:embed dist docs
 var distFS embed.FS
 
 // Handler 返回面板的静态资源处理器（SPA 语义：未知路径回落到 index.html）。
 func Handler() http.Handler {
+	docs, err := fs.Sub(distFS, "docs")
+	if err != nil {
+		return http.NotFoundHandler()
+	}
+	ui := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/docs/")
+		if name != "openapi.yaml" && name != "agent-skill.md" {
+			http.NotFound(w, r)
+			return
+		}
+		contentType := "application/yaml; charset=utf-8"
+		if strings.HasSuffix(name, ".md") {
+			contentType = "text/markdown; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, docs, name)
+	})
 	sub, err := fs.Sub(distFS, "dist")
 	if err != nil {
 		return http.NotFoundHandler()
 	}
 	fileServer := http.FileServer(http.FS(sub))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/docs/") {
+			ui.ServeHTTP(w, r)
+			return
+		}
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
 			serveIndex(w, sub)

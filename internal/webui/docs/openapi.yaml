@@ -1,0 +1,319 @@
+openapi: 3.0.3
+info:
+  title: OmniReview API
+  version: 0.1.0
+  description: |-
+    OmniReview 管理 API。异步创建 PR 或分支范围审查任务，并查询状态与结果。
+    配置了 OMNIREVIEW_ADMIN_TOKEN 时，所有 /api 管理接口均需 Authorization: Bearer <token>。
+servers:
+  - url: /
+security:
+  - AdminBearer: []
+paths:
+  /api/health:
+    get:
+      summary: 健康检查
+      security: []
+      responses:
+        '200':
+          description: 服务可用
+  /api/status:
+    get:
+      summary: 执行器与队列状态
+      security: []
+      responses:
+        '200':
+          description: 系统状态
+  /api/projects:
+    get:
+      summary: 项目列表
+      responses:
+        '200':
+          description: 项目数组
+    post:
+      summary: 新建或更新项目
+      description: 使用 id 区分更新；具体配置字段见面板中的项目编辑表单。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: 保存后的项目
+        '400':
+          $ref: '#/components/responses/Error'
+  /api/projects/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      summary: 项目详情
+      responses:
+        '200':
+          description: 项目对象
+    delete:
+      summary: 删除项目
+      responses:
+        '200':
+          description: 已删除
+  /api/projects/{id}/branches:
+    get:
+      summary: 查询项目仓库分支
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      responses:
+        '200':
+          description: 分支列表和默认分支
+  /api/projects/{id}/pulls:
+    get:
+      summary: 查询项目开放的 PR
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      responses:
+        '200':
+          description: Pull request 列表
+  /api/tasks:
+    post:
+      summary: 创建异步审查任务
+      description: |-
+        支持 pr_review（必须有 pr_number；可只传号码由服务端查询 PR）和 code_review（必须同时传 ref 与 base_ref）。
+        成功返回 202，任务先进入 queued，后台执行器随后启动 OCR。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/PRReviewRequest'
+                - $ref: '#/components/schemas/BranchReviewRequest'
+      responses:
+        '202':
+          description: 任务已入队
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task:
+                    type: object
+                    description: 已创建或复用的任务
+                    properties:
+                      id: { type: string }
+                      project_id: { type: string }
+                      kind: { type: string, enum: [pr_review, code_review] }
+                      status: { type: string, enum: [queued, running, completed, failed, canceled] }
+                      pr_number: { type: integer }
+                      base_ref: { type: string }
+                      head_ref: { type: string }
+                      base_sha: { type: string }
+                      head_sha: { type: string }
+                  created:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error'
+    get:
+      summary: 查询任务列表
+      parameters:
+        - in: query
+          name: project_id
+          schema: { type: string }
+        - in: query
+          name: status
+          description: 逗号分隔的多个状态
+          schema: { type: string }
+        - in: query
+          name: kind
+          schema: { type: string, enum: [pr_review, code_review] }
+        - in: query
+          name: since
+          description: RFC3339 时间
+          schema: { type: string, format: date-time }
+        - in: query
+          name: until
+          schema: { type: string, format: date-time }
+        - in: query
+          name: limit
+          schema: { type: integer }
+        - in: query
+          name: offset
+          schema: { type: integer }
+      responses:
+        '200':
+          description: 任务分页
+  /api/tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      summary: 查询任务状态
+      responses:
+        '200':
+          description: 任务对象
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/tasks/{id}/result:
+    get:
+      summary: 获取审查结果
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+      responses:
+        '200':
+          description: 任务、findings、coverage、OCR 摘要和分发状态
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/tasks/{id}/cancel:
+    post:
+      summary: 取消任务
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+      responses:
+        '200':
+          description: 已接受取消请求
+        '409':
+          description: 任务处于不可取消状态
+  /api/tasks/{id}/retry:
+    post:
+      summary: 重试任务
+      description: 清零手动重试计数并重新排队；存在 OCR session 时会续跑。
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+      responses:
+        '200':
+          description: 已重新排队
+  /api/tasks/{id}/resume:
+    post:
+      summary: 使用现有 OCR session 续跑
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+      responses:
+        '200':
+          description: 已重新排队
+        '409':
+          description: 缺少可续跑 session
+  /api/tasks/{id}/redispatch:
+    post:
+      summary: 重新发送通知和评论
+      description: 不重新运行 OCR，只重试结果分发。
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+      responses:
+        '200':
+          description: 已重新分发
+  /api/llm-profiles:
+    get:
+      summary: 模型配置列表
+      responses:
+        '200':
+          description: 模型配置数组（不返回明文 token）
+    post:
+      summary: 新建或更新模型配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: 保存后的模型配置
+  /api/settings:
+    get:
+      summary: 读取系统设置
+      responses:
+        '200':
+          description: 系统设置（敏感值脱敏）
+    post:
+      summary: 更新系统设置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: 保存后的设置
+  /webhook/github:
+    post:
+      summary: GitHub pull_request webhook
+      description: 验证 X-Hub-Signature-256（配置 secret 时）并将 opened/synchronize/reopened 事件异步入队。
+      security: []
+      parameters:
+        - in: header
+          name: X-GitHub-Event
+          required: true
+          schema: { type: string, example: pull_request }
+        - in: header
+          name: X-Hub-Signature-256
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '202':
+          description: 已创建/复用任务
+        '200':
+          description: 事件被忽略
+        '401':
+          description: 签名无效
+components:
+  securitySchemes:
+    AdminBearer:
+      type: http
+      scheme: bearer
+      description: OMNIREVIEW_ADMIN_TOKEN；未设置时不需要令牌
+  parameters:
+    ProjectID:
+      in: path
+      name: id
+      required: true
+      schema: { type: string }
+    TaskID:
+      in: path
+      name: id
+      required: true
+      schema: { type: string }
+  schemas:
+    PRReviewRequest:
+      type: object
+      required: [project_id, kind, pr_number]
+      properties:
+        project_id: { type: string }
+        kind: { type: string, enum: [pr_review] }
+        pr_number: { type: integer, minimum: 1 }
+        head_sha: { type: string, description: 可选；省略时后端查询 PR 获取 base/head 信息 }
+        background: { type: string }
+    BranchReviewRequest:
+      type: object
+      required: [project_id, kind, ref, base_ref]
+      properties:
+        project_id: { type: string }
+        kind: { type: string, enum: [code_review] }
+        ref: { type: string, description: 目标分支 }
+        base_ref: { type: string, description: 基线分支 }
+        background: { type: string }
+        dedupe: { type: boolean, default: false }
+    Task:
+      type: object
+      properties:
+        id: { type: string }
+        project_id: { type: string }
+        kind: { type: string, enum: [pr_review, code_review] }
+        status: { type: string, enum: [queued, running, completed, failed, canceled] }
+        pr_number: { type: integer }
+        base_ref: { type: string }
+        head_ref: { type: string }
+        base_sha: { type: string }
+        head_sha: { type: string }
+        session_id: { type: string }
+        error: { type: string }
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+  responses:
+    Error:
+      description: 请求失败
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
