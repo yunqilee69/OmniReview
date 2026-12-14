@@ -25,6 +25,9 @@ export default defineConfig({
     globals: true,
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['./src/setupTests.ts'],
+    // antd + jsdom 很慢：带 Modal/Table 的用例在本机要 5～9 秒，默认 5 秒会随机超时。
+    // 全量并行跑时更明显（单个文件跑过、整包跑挂），这类假失败比没测试更糟。
+    testTimeout: 30000,
   },
   server: {
     // 开发时把 /api 与 /webhook 代理到本地 serve

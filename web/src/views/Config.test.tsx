@@ -51,6 +51,14 @@ beforeEach(() => {
   apiMock.deleteLLM.mockReset().mockImplementation(async () => ({ deleted: true }))
 })
 
+describe('配置页的智能体接入文档', () => {
+  it('提供 OpenAPI 和 Agent Skill 下载入口', async () => {
+    renderPage()
+    expect((await screen.findByRole('link', { name: 'OpenAPI 接口文档' })).getAttribute('href')).toBe('/docs/openapi.yaml')
+    expect(screen.getByRole('link', { name: 'Agent Skill 使用说明' }).getAttribute('href')).toBe('/docs/agent-skill.md')
+  })
+})
+
 describe('模型配置的删除', () => {
   it('每一行都有删除按钮，并且删除前要二次确认', async () => {
     const u = userEvent.setup()

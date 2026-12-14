@@ -115,6 +115,88 @@ describe('任务详情的复制按钮', () => {
   })
 })
 
+// 「文件已审」曾直接取 ocr summary 的 files_reviewed，而实测它把失败的文件也算进去：
+// 29 个文件全失败时它照样报「已审 29」，与覆盖率「完成 0 · 失败 29」自相矛盾。
+// 这两个用例钉住「完成数只能来自 coverage」以及「总数要跟着显示」。
+describe('文件计数', () => {
+  it('全失败时不能把失败算成已审，并显示总数', async () => {
+    current = {
+      ...withTask({ status: 'failed', files_reviewed: 29 }),
+      coverage: { selected: 29, completed: 0, reused: 0, failed: 29, waived: 0, excluded: 5 },
+      incomplete_files: 29,
+    }
+    renderPage()
+    await screen.findByText('覆盖率')
+
+    expect(screen.getByText('文件已审')).toBeTruthy()
+    expect(screen.getByText('/ 29')).toBeTruthy()
+    expect(screen.queryByText('29', { selector: 'span' })).toBeNull()
+  })
+
+  it('续跑时把复用的文件算进已完成', async () => {
+    current = {
+      ...withTask({ status: 'completed' }),
+      coverage: { selected: 10, completed: 6, reused: 3, failed: 1, waived: 0, excluded: 2 },
+    }
+    renderPage()
+    await screen.findByText('覆盖率')
+    expect(screen.getByText('9')).toBeTruthy()
+    expect(screen.getByText('/ 10')).toBeTruthy()
+  })
+
+  it('没有 coverage 时退回 summary 里的 files_reviewed，不显示总数', async () => {
+    current = withTask({ status: 'completed', files_reviewed: 4 })
+    renderPage()
+    await screen.findByText('审查结果（0）')
+    expect(screen.getByText('4')).toBeTruthy()
+    expect(screen.queryByText('/ 4')).toBeNull()
+  })
+})
+
+// 运行中必须能看出「一共几个审查单元、跑完几个」，否则长任务只有「执行中」
+// 三个字，用户无法判断是在推进还是卡死了。
+describe('运行中的进度', () => {
+  it('审查阶段：显示审查单元 已完成/总数 与文件计数', async () => {
+    current = {
+      ...withTask({ status: 'running', files_reviewed: 0 }),
+      progress: {
+        phase: 'reviewing',
+        bundles_total: 7, bundles_done: 3,
+        files_total: 29, files_done: 12, files_failed: 2,
+      },
+    }
+    renderPage()
+    await screen.findByText('审查单元并发审查中')
+
+    expect(screen.getByText('审查单元 3 / 7')).toBeTruthy()
+    // 失败的文件也算「已处理」，否则进度会看起来卡住
+    expect(screen.getByText(/文件 14 \/ 29（失败 2）/)).toBeTruthy()
+  })
+
+  it('分组阶段：还不知道总数，只说明在做语义分组', async () => {
+    current = {
+      ...withTask({ status: 'running' }),
+      progress: {
+        phase: 'grouping',
+        bundles_total: 0, bundles_done: 0,
+        files_total: 29, files_done: 0, files_failed: 0,
+      },
+    }
+    renderPage()
+    await screen.findByText(/正在做语义分组/)
+    expect(screen.queryByText(/审查单元 \d+ \/ \d+/)).toBeNull()
+    expect(screen.getByText(/文件 0 \/ 29/)).toBeTruthy()
+  })
+
+  it('没有 progress（还没起来）时不显示进度卡片', async () => {
+    current = withTask({ status: 'running' })
+    renderPage()
+    await screen.findByText('审查结果（0）')
+    expect(screen.queryByText(/审查单元并发审查中/)).toBeNull()
+    expect(screen.queryByText(/正在做语义分组/)).toBeNull()
+  })
+})
+
 // 这三个用例钉住「面板说 23:28 会重试，实际早就在跑了」的回归：
 // 重试时刻只能是 next_retry_at 渲染出来的，不能是存在 error 里的一句话。
 describe('重试状态', () => {

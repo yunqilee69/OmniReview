@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Alert, App as AntApp, Button, Card, Col, Collapse, Descriptions, Empty, Row, Space,
-  Spin, Statistic, Table, Tag, Typography,
+  Alert, App as AntApp, Button, Card, Col, Collapse, Descriptions, Empty, Progress as AntProgress,
+  Row, Space, Spin, Statistic, Table, Tag, Typography,
 } from 'antd'
 import {
   ArrowLeftOutlined, CopyOutlined, DownloadOutlined, PauseCircleOutlined,
@@ -75,8 +75,26 @@ export default function TaskDetail() {
     return m
   }, {})
   const actionable = (counts.critical || 0) + (counts.high || 0)
+
+  // 「文件已审」直接用 ocr summary 的 files_reviewed 是错的：实测它把**试过但失败**的
+  // 文件也算进去（29 个文件全失败时它照样报 29），于是面板会显示「已审 29」而覆盖率
+  // 写着「完成 0 · 失败 29」，自相矛盾。真实完成数只能来自 coverage：完成 ∪ 复用。
+  const cov = data.coverage
+  const filesDone = cov ? cov.completed + cov.reused : (t.files_reviewed || 0)
+  // 没有 coverage 时不显示总数：此时 files_reviewed 的语义本身就不可信，写「n / n」是假精确。
+  const filesTotal = cov ? cov.selected : null
   const canCancel = t.status === 'queued' || t.status === 'running'
   const canRetry = ['failed', 'canceled', 'completed'].includes(t.status)
+  // 运行中的 bundle 级进度：ocr 先串行做语义分组（一次 LLM 调用），
+  // 再按组并发审查。分组完成前还不知道要跑几个 bundle，此时只能显示阶段。
+  const prog = data.progress
+  const progPhaseText = prog
+    ? prog.phase === 'grouping'
+      ? '正在做语义分组（把相关文件打包成审查单元）'
+      : prog.phase === 'reviewing'
+        ? '审查单元并发审查中'
+        : '准备中（解析 diff、过滤文件、匹配规则）'
+    : ''
 
   const confirmCancel = () => modal.confirm({
     title: '确认中断？', content: '已得结果会保留。之后点「重试」会接着这份 session 跑，不重头烧 token。',
@@ -98,7 +116,7 @@ export default function TaskDetail() {
           <Button
             icon={<RedoOutlined />} disabled={!canRetry}
             title={t.session_id
-              ? '清零重试计数后重新排队；会用已有 session 接着跑，已完成/已失败的文件不重审'
+              ? '清零重试计数后重新排队；会用已有 session 接着跑，上一轮已完成的文件直接复用'
               : '清零重试计数后重新排队；没有可续的 session，会从头跑一遍'}
             onClick={() => act(
               () => api.retryTask(t.id),
@@ -137,10 +155,48 @@ export default function TaskDetail() {
         />
       )}
 
+      {/* 运行中才显示：让用户知道「一共要审几个单元、已经跑完几个」，
+          否则只有「执行中」三个字，长任务看起来像卡住了。 */}
+      {progPhaseText && (
+        <Card size="small" style={{ marginBottom: 16 }}>
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+              <Typography.Text>{progPhaseText}</Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {prog!.files_total > 0
+                  ? `文件 ${prog!.files_done + prog!.files_failed} / ${prog!.files_total}${
+                      prog!.files_failed > 0 ? `（失败 ${prog!.files_failed}）` : ''
+                    }`
+                  : '正在统计文件数…'}
+              </Typography.Text>
+            </Space>
+            {prog!.bundles_total > 0 ? (
+              <AntProgress
+                percent={Math.round((prog!.bundles_done / prog!.bundles_total) * 100)}
+                format={() => `审查单元 ${prog!.bundles_done} / ${prog!.bundles_total}`}
+                status={prog!.phase === 'reviewing' ? 'active' : 'normal'}
+              />
+            ) : (
+              <AntProgress percent={100} status="active" showInfo={false} />
+            )}
+          </Space>
+        </Card>
+      )}
+
       <Row gutter={12} style={{ marginBottom: 16 }}>
         <Col xs={12} md={5}><Card size="small"><Statistic title="需处理 (critical/high)" value={actionable} valueStyle={{ color: '#ff5d5d' }} /></Card></Col>
         <Col xs={12} md={5}><Card size="small"><Statistic title="全部发现" value={findings.length} /></Card></Col>
-        <Col xs={12} md={5}><Card size="small"><Statistic title="文件已审" value={t.files_reviewed || 0} /></Card></Col>
+        <Col xs={12} md={5}>
+          <Card size="small">
+            <Statistic
+              title="文件已审"
+              value={filesDone}
+              suffix={filesTotal === null ? undefined : (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>/ {filesTotal}</Typography.Text>
+              )}
+            />
+          </Card>
+        </Col>
         <Col xs={12} md={5}><Card size="small"><Statistic title="tokens" value={t.total_tokens || 0} /></Card></Col>
         <Col xs={24} md={4}><Card size="small"><Statistic title="耗时" value={fmtDur(t.elapsed_ms)} /></Card></Col>
       </Row>

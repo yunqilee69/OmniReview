@@ -281,6 +281,16 @@ OpenAI 兼容端点用 `reasoning_effort`，Anthropic 用 `thinking`。
 
 面板和管理接口都在 `/api` 下；配了 `OMNIREVIEW_ADMIN_TOKEN` 时需要 `Authorization: Bearer <token>`。
 
+### 智能体接入（API 文档与 Skill）
+
+运行中的服务直接提供文档：
+
+- OpenAPI：`http://<host>:7788/docs/openapi.yaml`
+- Agent 快速说明：`http://<host>:7788/docs/agent-skill.md`
+- 可安装的 Skill 源文件：[`docs/skills/omnireview-review/SKILL.md`](docs/skills/omnireview-review/SKILL.md)
+
+面板「配置 → 智能体 / API 接入」提供文档入口。给智能体安装 `omnireview-review` Skill 后，配置 `OMNIREVIEW_BASE_URL`、`OMNIREVIEW_PROJECT_ID`，以及服务要求时的 `OMNIREVIEW_ADMIN_TOKEN`。Skill 会指导智能体创建 PR/分支任务、轮询状态并读取结果；HTTP 202 仅表示已入队，不表示审查完成。
+
 ### 任务生命周期
 
 ```
@@ -301,13 +311,13 @@ POST /api/tasks
 { "project_id": "prj_x", "kind": "pr_review", "pr_number": 12,
   "head_sha": "a1b2c3...", "base_ref": "master", "head_ref": "feat/x" }
 
-// 不基于 PR 的代码审查
-{ "project_id": "prj_x", "kind": "code_review", "head_sha": "abc123" }  // 单提交
-{ "project_id": "prj_x", "kind": "code_review", "ref": "feat/x", "base_ref": "master" }  // 分支范围
+// 分支范围审查（必须同时提供目标分支 ref 和基线分支 base_ref）
+{ "project_id": "prj_x", "kind": "code_review", "ref": "feat/x", "base_ref": "master" }
 // 任何任务都可以带 background，作为审查依据
 // { "background": "这次是把租户字典和平台字典合并展示，重点看覆盖逻辑" }
-{ "project_id": "prj_x", "kind": "code_review" }  // 工作区
 ```
+
+服务端仅支持 **PR 审查**与**分支范围审查**。`code_review` 缺少 `ref` 或 `base_ref` 会被 API 以 400 拒绝；单提交和本地 workspace 审查不属于管理器的任务类型。
 
 任务状态只有五种，由本项目持有（**不照抄 ocr 的 status**）：`queued` / `running` / `completed` / `failed` / `canceled`。
 
@@ -328,6 +338,31 @@ POST /api/tasks
 ```
 
 `coverage.incomplete_files > 0` 意味着**这次结论不代表全量代码**——面板和 PR 摘要都会显式警告，不要忽略它。
+
+运行中的任务（`status=running`）还会多一个 `progress` 字段，给出 **bundle 级**进度：
+
+```jsonc
+"progress": {
+  "phase": "reviewing",        // preparing | grouping | reviewing
+  "bundles_total": 7,          // 语义分组后确定的审查单元数
+  "bundles_done": 3,           // 组内所有文件都到终态的单元数
+  "files_total": 29, "files_done": 12, "files_failed": 2
+}
+```
+
+它回答的是「一共要审几个、已经跑完几个」——一次审查里 29 个文件会被语义分组
+成若干 bundle 并发跑，只给「执行中」等于没有信息。
+
+两个细节决定了它的可信度：
+
+- **分组完成前 `bundles_total` 是 0**，此时只报 `phase=grouping`。不能编一个总数出来。
+- **失败的文件也算「已处理」**（`files_failed`）。只数成功的话，有失败文件的任务进度
+  会永远停在 100% 以下，看起来像卡死。
+
+数据源是 ocr 自己写在 `<OCR_HOME>/<project>/sessions/` 下的 session JSONL（它本来就要写，
+用来 `--resume`）。定位方式：`mtime ≥ ocr_started_at` **且** `session_start` 里的
+`diffFrom/diffTo` 与本轮范围一致——只看时间会把同项目里手工跑的 ocr 或另一个任务算进来。
+**解析失败一律降级为不返回该字段**：进度是锦上添花，不能因为它让 `/result` 变成 500。
 
 ### 辅助接口（面板用）
 
@@ -445,11 +480,14 @@ ocr 的重试窗口只有十几秒，而供应商限流常常持续几分钟。�
 
 两个关键点：
 
-1. **重试复用 `--resume <session_id>`**，所以不是从头再烧一遍 token——已经审完的文件会被跳过。
+1. **重试复用 `--resume <session_id>`**，所以不是从头再烧一遍 token——上一轮**已完成**的文件会被复用（覆盖率里的「复用」）。但**失败的文件会重跑**：如果上一轮一个文件都没完成（例如全撞上 provider 503），重试就是完整重跑一遍，全部 token 重新消耗。
+   还有一种情况必须放弃续跑：ocr 会校验「输入指纹」，一旦 `--from/--to` 指向的提交变了（分支又推了新提交）或选中文件集变了，它直接拒绝续跑（`resume rejected: the reviewed input changed since session ...`）。这时继续拿同一个 session 重试只会每次撞同一堵墙、把重试预算耗光，所以 `Engine.Execute` 会丢掉 session 从头跑一次——续跑是省 token 的手段，不是正确性要求。
 2. **有上限**：项目的 `max_attempts`（默认 3，0 表示不重试）。超限后任务终结，消息里写明「已达自动重试上限」。
 3. **重试时刻只存在 `next_retry_at` 里**，不拼进 `error` 文案。拼进去的话，任务被重新取走、乃至失败终结之后，那句「将于 23:28:24 自动重试」还躺在库里，面板就会显示「执行中 + 三分钟前说会重试」这种自相矛盾的画面。同理，重新取任务时会把上一轮的 `error` / `message` / `ocr_status` / `exit_code` 清空，只留 `session_id`（续跑要用）。
 
-面板上能看到任务的 `attempt` 次数、`next_retry_at` 时间，任务详情页只有一个「重试」按钮：清零计数后立刻排队，**有 session 就接着它跑**（已审/已失败的文件不重审，不重复烧 token）。想要全新上下文就重新发一次审查——那会创建新任务、新 session。执行中的任务想重来，先「中断」再「重试」，本质就是续跑。
+面板上能看到任务的 `attempt` 次数、`next_retry_at` 时间，任务详情页只有一个「重试」按钮：清零计数后立刻排队，**有 session 就接着它跑**（上一轮已完成的文件复用，不重复烧 token；失败的文件重跑）。想要全新上下文就重新发一次审查——那会创建新任务、新 session。执行中的任务想重来，先「中断」再「重试」，本质就是续跑。
+
+「文件已审」这个卡片取的是 `coverage.completed + coverage.reused`，**不是** ocr summary 的 `files_reviewed`。实测后者把失败的文件也算进去：29 个文件全失败时它照样报「已审 29」，而覆盖率写着「完成 0 · 失败 29」，两者直接矛盾。完成数只能来自 `--output` 里的 `coverage`。
 
 > 另外执行器启动时、以及每 5 分钟会把停在 `running` 超过 `OMNIREVIEW_WORKER_STALE_AFTER`（默认 2h）的任务重新排队，防止进程崩溃留下永远卡住的任务。
 

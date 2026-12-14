@@ -68,6 +68,20 @@
     必须在 `Wait` 之前落库。启动认领按「结果文件 → 进程存活 → session 重排」三条线索依次试，
     顺序不能颠倒：先看进程会漏掉已经跑完的结果，先重排会让同一个审查跑两份。
 
+25. **「文件已审」必须取 `coverage.completed + reused`，不能取 ocr summary 的 `files_reviewed`**。
+    实测 `files_reviewed` 把**失败**的文件也算进去：29 个文件全失败时它照样报 29，
+    而覆盖率同时写着「完成 0 · 失败 29」——面板自相矛盾，看起来像审过了。同理，
+    `--resume` 只复用**已完成**的文件，失败的文件会重跑；上一轮零完成时重试就是全量重跑，
+    面板和 README 都不能写成「已审/已失败的文件不重审」。
+
+26. **运行中进度只从 ocr 的 session JSONL 推，且定位要按「时间 + diff 范围」双条件**。
+    进度必须运行中可得，而 ocr 的 `groups` 是跑完才有的，所以只能读
+    `<OCR_HOME>/<project>/sessions/` 下的 session。两条判据缺一不可：
+    `mtime ≥ ocr_started_at` 排除上一轮遗留，`session_start.diffFrom/diffTo` 与本轮范围
+    一致排除同项目里手工跑的 ocr 或另一个任务——只按 mtime 实测会选错。
+    解析失败要降级成「不返回 progress」，不能让它把 `/result` 变成 500。
+    另外**失败的文件也算已处理**，否则有失败文件的任务进度永远到不了 100%。
+
 ## 测试约定
 
 - 断言尽量针对**真实产物**。`internal/ocr/testdata/` 里的 JSON 全是真跑出来的，

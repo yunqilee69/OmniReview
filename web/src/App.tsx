@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Layout, Menu, Typography, Modal, Input, Button, Space, App as AntApp } from 'antd'
+import { Layout, Menu, Typography, Modal, Input, Button, Space, Dropdown, App as AntApp } from 'antd'
 import {
-  ApartmentOutlined, CodeOutlined, SettingOutlined, KeyOutlined,
+  ApartmentOutlined, CodeOutlined, SettingOutlined, KeyOutlined, ApiOutlined, RobotOutlined,
 } from '@ant-design/icons'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import Projects from './views/Projects'
@@ -24,7 +24,11 @@ export default function App() {
   const { status } = useSystemStatus()
 
   // 一级入口只有三个；任务详情是从项目/日志点进去的，归属到「日志」
-  const selected = loc.pathname.startsWith('/tasks') ? '/logs' : `/${loc.pathname.split('/')[1] || 'projects'}`
+  const selected = loc.pathname.startsWith('/tasks')
+    ? '/logs'
+    : loc.pathname.startsWith('/docs/')
+      ? loc.pathname
+      : `/${loc.pathname.split('/')[1] || 'projects'}`
 
   // 标题随页面变化，便于多标签页区分
   useEffect(() => {
@@ -66,6 +70,18 @@ export default function App() {
             { key: '/config', icon: <SettingOutlined />, label: <Link to="/config">配置</Link> },
           ]}
         />
+
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: [
+              { key: 'api-docs', icon: <ApiOutlined />, label: <a href="/docs/openapi.yaml" target="_blank" rel="noreferrer">API 文档</a> },
+              { key: 'agent-skill', icon: <RobotOutlined />, label: <a href="/docs/agent-skill.md" target="_blank" rel="noreferrer">Agent Skill</a> },
+            ],
+          }}
+        >
+          <Button type="text" icon={<ApiOutlined />}>开发者文档</Button>
+        </Dropdown>
 
         <StatusPill status={status} />
 

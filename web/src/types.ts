@@ -140,12 +140,23 @@ export interface Coverage {
   excluded: number
 }
 
+/** 运行中的 bundle 级进度：ocr 把文件语义分组后按组并发审查。 */
+export interface TaskProgress {
+  phase: 'preparing' | 'grouping' | 'reviewing' | string
+  bundles_total: number
+  bundles_done: number
+  files_total: number
+  files_done: number
+  files_failed: number
+}
+
 export interface TaskResult {
   task: Task
   findings: Finding[]
   dispatches: Dispatch[]
   coverage?: Coverage
   incomplete_files?: number
+  progress?: TaskProgress
 }
 
 export interface Settings {

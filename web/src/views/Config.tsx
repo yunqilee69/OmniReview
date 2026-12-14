@@ -240,6 +240,21 @@ export default function Config() {
         </Form>
       </Card>
 
+      {/* ---------- 智能体接入 ---------- */}
+      <Card title="智能体 / API 接入" style={{ marginBottom: 16 }}>
+        <Typography.Paragraph type="secondary">
+          智能体可以通过 REST API 创建 PR 或分支审查任务、轮询状态并获取 findings。接口为异步任务：创建成功返回 202，不代表审查已经完成。
+        </Typography.Paragraph>
+        <Space wrap>
+          <Button href="/docs/openapi.yaml" target="_blank" rel="noreferrer">OpenAPI 接口文档</Button>
+          <Button href="/docs/agent-skill.md" target="_blank" rel="noreferrer">Agent Skill 使用说明</Button>
+          <Button href="https://github.com/yunqilee69/OmniReview/blob/main/docs/skills/omnireview-review/SKILL.md" target="_blank" rel="noreferrer">仓库 Skill 源文件</Button>
+        </Space>
+        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 12 }}>
+          需要在 Agent 客户端安装 <code>omnireview-review</code> Skill，并配置服务地址、项目 ID（以及服务端要求的管理令牌）。
+        </Typography.Paragraph>
+      </Card>
+
       {/* ---------- 令牌 ---------- */}
       <Card title="访问令牌">
         <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
