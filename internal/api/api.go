@@ -479,9 +479,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "created": created})
 	case "code_review":
-		if req.Ref == "" && req.HeadSHA == "" && req.BaseRef == "" {
+		if strings.TrimSpace(req.Ref) == "" || strings.TrimSpace(req.BaseRef) == "" {
 			writeErr(w, http.StatusBadRequest,
-				"code_review 需要 ref（分支）或 head_sha（单个提交）；两者都不给等于审工作区")
+				"code_review 仅支持分支范围审查，必须同时提供 ref（目标分支）和 base_ref（基线分支）")
 			return
 		}
 		key := ""
@@ -532,7 +532,13 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	if ds == nil {
 		ds = []store.Dispatch{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"task": t, "dispatches": ds})
+	resp := map[string]any{"task": t, "dispatches": ds}
+	// 运行中附带 bundle 级进度：用户要知道「一共几个、跑完几个」，
+	// 光有「执行中」等于没有信息。
+	if p := s.taskProgress(r.Context(), t); p != nil {
+		resp["progress"] = p
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleTaskResult 返回「实际审查结果与信息」——面板和下游智能体都读这一个端点。
@@ -577,6 +583,11 @@ func (s *Server) handleTaskResult(w http.ResponseWriter, r *http.Request) {
 				resp["incomplete_files"] = res.Manifest.Coverage.Incomplete()
 			}
 		}
+	}
+	// 运行中附带 bundle 级进度。详情页本来就在轮询这个端点，
+	// 放这里比再开一个轮询省一半请求。
+	if p := s.taskProgress(r.Context(), t); p != nil {
+		resp["progress"] = p
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

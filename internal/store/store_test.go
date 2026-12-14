@@ -203,6 +203,9 @@ func TestClaimClearsPreviousAttemptState(t *testing.T) {
 	s.FinishTask(ctx, "t1", TaskFinish{
 		Status: TaskFailed, SessionID: "sess-1", OCRStatus: "failed", ExitCode: 1,
 		Error: "provider @http status=503", Message: "Review failed: 195 of 195 failed",
+		// 上一轮把 29 个文件全试了一遍（都失败），统计字段因此是非零值
+		FilesReviewed: 29, CommentsCount: 3, TotalTokens: 12345, ElapsedMS: 127302,
+		ResultJSON: `{"status":"failed"}`,
 	})
 	if err := s.ScheduleRetry(ctx, "t1", 1, time.Now().Add(-time.Second), "provider @http status=503", "sess-1"); err != nil {
 		t.Fatal(err)
@@ -218,6 +221,24 @@ func TestClaimClearsPreviousAttemptState(t *testing.T) {
 	if tk.Error != "" || tk.Message != "" || tk.OCRStatus != "" || tk.ExitCode != 0 || tk.FinishedAt != "" {
 		t.Fatalf("上一轮结论必须清掉，否则面板显示「执行中 + 上次失败」: err=%q msg=%q ocr=%q exit=%d fin=%q",
 			tk.Error, tk.Message, tk.OCRStatus, tk.ExitCode, tk.FinishedAt)
+	}
+	// 统计字段同理：files_reviewed 在上一轮是 29（全都失败也算进去），不清就会让
+	// 面板在重跑期间一直显示「文件已审 29」，看起来像已经审完了。
+	if tk.FilesReviewed != 0 || tk.CommentsCount != 0 || tk.TotalTokens != 0 || tk.ElapsedMS != 0 {
+		t.Fatalf("上一轮的统计必须清零，否则重跑期间显示假进度: files=%d comments=%d tokens=%d elapsed=%d",
+			tk.FilesReviewed, tk.CommentsCount, tk.TotalTokens, tk.ElapsedMS)
+	}
+	// 旧 result_json 里带着上一轮的 coverage，留着会被当成这一轮的进度
+	if raw, _ := s.GetTaskResultJSON(ctx, "t1"); raw != "" {
+		t.Fatalf("上一轮 result_json 必须清掉，否则面板显示旧 coverage: %q", raw)
+	}
+	// output_path 也必须清：路径按任务 ID 固定，留着的话重启时 reconcile 会把
+	// 上一轮那份结果文件当成本轮结论收掉，任务刚开跑就被判失败。
+	if tk.OutputPath != "" {
+		t.Fatalf("上一轮 output_path 必须清掉，否则重启会重收旧结果: %q", tk.OutputPath)
+	}
+	if tk.OCRPID != 0 || tk.OCRStartedAt != "" {
+		t.Fatalf("上一轮的进程现场必须清掉: pid=%d started=%q", tk.OCRPID, tk.OCRStartedAt)
 	}
 	if tk.NextRetryAt != "" {
 		t.Fatalf("已到点被取走后不应再显示下次重试时间: %q", tk.NextRetryAt)

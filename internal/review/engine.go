@@ -133,6 +133,15 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 	// 结果落点与 pid 必须在 Wait 之前落库：
 	// 进程随后就崩、或者 serve 自己重启了，这是唯一能把现场认回来的线索。
 	spec.OutputPath = e.OutputPath(task.ID)
+	// 起跑前先删掉上一轮留下的结果文件。
+	//
+	// 不删的后果实测过：重试的任务被重新 claim 之后，reconcile 看到 output_path
+	// 还在，就把**上一轮**那份 failed 结果当成本轮的结论收了——任务明明刚开跑，
+	// 却立刻被判失败并重新排队，attempt 一路涨到上限。路径按任务 ID 固定是
+	// 故意的（重启要能认回现场），所以清理只能发生在起跑这一刻。
+	if rerr := os.Remove(spec.OutputPath); rerr != nil && !os.IsNotExist(rerr) {
+		log.Warn("清理上一轮结果文件失败", "path", spec.OutputPath, "err", rerr)
+	}
 	spec.OnStart = func(pid int) {
 		if serr := e.Store.SetTaskOCRProcess(dbCtx, task.ID, pid, store.Now(), spec.OutputPath); serr != nil {
 			log.Warn("记录 ocr 子进程号失败", "err", serr)
@@ -188,42 +197,40 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		task.BaseSHA = baseSHA
 		task.MergeBaseSHA = mergeBase
 
-	default:
-		// code_review 三种形态：单提交 / 分支范围 / 工作区
-		switch {
-		case task.HeadSHA != "" && headRef == "":
-			spec.Mode = ocr.ModeCommit
-			spec.Commit = task.HeadSHA
-		case headRef != "":
-			headSHA, herr := resolveRef(headRef)
-			if herr != nil {
-				return e.fail(dbCtx, task, "解析分支 "+headRef+" 失败: "+herr.Error())
-			}
-			baseSHA, berr := resolveRef(baseRef)
-			if berr != nil {
-				return e.fail(dbCtx, task, "解析基线 "+baseRef+" 失败: "+berr.Error())
-			}
-			if mergeBase == "" {
-				if mergeBase, err = ocr.MergeBase(ctx, dir, baseSHA, headSHA); err != nil {
-					return e.fail(dbCtx, task, "计算 merge-base 失败: "+err.Error())
-				}
-			}
-			if mergeBase == headSHA {
-				return e.finishSkipped(dbCtx, task, mergeBase,
-					"分支 "+headRef+" 与基线 "+baseRef+" 没有差异")
-			}
-			if n, derr := ocr.DiffStat(ctx, dir, mergeBase, headSHA); derr == nil && n == 0 {
-				return e.finishSkipped(dbCtx, task, mergeBase, "该范围没有可审改动")
-			}
-			spec.Mode = ocr.ModeRange
-			spec.From = mergeBase
-			spec.To = headSHA
-			task.HeadSHA = headSHA
-			task.BaseSHA = baseSHA
-			task.MergeBaseSHA = mergeBase
-		default:
-			spec.Mode = ocr.ModeWorkspace
+	case store.KindCodeReview:
+		// 服务端只支持分支范围审查；不能退回 workspace，否则 --no-checkout 仓库会被误判为全删。
+		if strings.TrimSpace(headRef) == "" || strings.TrimSpace(baseRef) == "" {
+			return e.fail(dbCtx, task, "分支审查必须同时提供目标分支和基线分支")
 		}
+		headSHA, herr := resolveRef(headRef)
+		if herr != nil {
+			return e.fail(dbCtx, task, "解析分支 "+headRef+" 失败: "+herr.Error())
+		}
+		baseSHA, berr := resolveRef(baseRef)
+		if berr != nil {
+			return e.fail(dbCtx, task, "解析基线 "+baseRef+" 失败: "+berr.Error())
+		}
+		if mergeBase == "" {
+			if mergeBase, err = ocr.MergeBase(ctx, dir, baseSHA, headSHA); err != nil {
+				return e.fail(dbCtx, task, "计算 merge-base 失败: "+err.Error())
+			}
+		}
+		if mergeBase == headSHA {
+			return e.finishSkipped(dbCtx, task, mergeBase,
+				"分支 "+headRef+" 与基线 "+baseRef+" 没有差异")
+		}
+		if n, derr := ocr.DiffStat(ctx, dir, mergeBase, headSHA); derr == nil && n == 0 {
+			return e.finishSkipped(dbCtx, task, mergeBase, "该范围没有可审改动")
+		}
+		spec.Mode = ocr.ModeRange
+		spec.From = mergeBase
+		spec.To = headSHA
+		task.HeadSHA = headSHA
+		task.BaseSHA = baseSHA
+		task.MergeBaseSHA = mergeBase
+
+	default:
+		return e.fail(dbCtx, task, "不支持的审查任务类型: "+string(task.Kind))
 	}
 
 	runner := &ocr.Runner{Bin: e.OCRBin, Home: home}
@@ -239,6 +246,18 @@ func (e *Engine) Execute(ctx context.Context, task *store.Task) (*store.Task, er
 		"to", spec.To, "resume", spec.Resume != "")
 
 	out, runErr := runner.Run(runCtx, spec)
+
+	// --resume 会被 ocr 拒绝：它记着上次审查的输入指纹，一旦 ref 指向的提交变了
+	// （分支又推了新提交）或选中的文件集变了，就拒绝续跑。这时死守 session 只会
+	// 每次都以「resume rejected」失败，重试预算耗尽后任务永远好不了。
+	// 正确做法是丢掉 session 从头跑一次——续跑是省 token 的手段，不是正确性要求。
+	if spec.Resume != "" && isResumeRejected(out, runErr) {
+		log.Warn("ocr 拒绝续跑（输入已变化），改为全新执行", "session", spec.Resume)
+		spec.Resume = ""
+		task.SessionID = ""
+		out, runErr = runner.Run(runCtx, spec)
+	}
+
 	if runErr != nil && out == nil {
 		if runCtx.Err() != nil {
 			// 被中断（worker 关闭 / 超时）而不是环境故障：
@@ -417,6 +436,21 @@ func (e *Engine) finish(ctx context.Context, task *store.Task, f store.TaskFinis
 		return nil, err
 	}
 	return e.Store.GetTask(ctx, task.ID)
+}
+
+// isResumeRejected 判断这次失败是不是「ocr 拒绝续跑」。
+//
+// 实测文案：`resume rejected: the reviewed input changed since session "<id>"`
+// —— ref 指向的提交变了或选中的文件集变了。这类失败重试多少次都是同一个结果，
+// 只能丢掉 session 从头跑。判据同时看 stderr 和 error，避免哪一层把文案包了一层。
+func isResumeRejected(out *ocr.Outcome, runErr error) bool {
+	if out == nil {
+		return false
+	}
+	if strings.Contains(out.Stderr, "resume rejected") {
+		return true
+	}
+	return runErr != nil && strings.Contains(runErr.Error(), "resume rejected")
 }
 
 // fail 处理「还没拿到 ocr 结果就失败」的情况（准备仓库、解析 ref、写配置等）。

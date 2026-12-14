@@ -143,13 +143,13 @@ func (e *Executor) reconcile(ctx context.Context) {
 
 		if t.OutputPath != "" {
 			if _, statErr := os.Stat(t.OutputPath); statErr == nil {
-				res, ingErr := e.Engine.IngestResultFile(ctx, &t)
-				if ingErr == nil {
+				if res, ingErr := e.Engine.IngestResultFile(ctx, &t); ingErr == nil {
 					log.Info("结果文件已存在，直接收尾", "status", res.Status)
 					e.dispatch(ctx, res)
 					continue
+				} else {
+					log.Warn("结果文件读不出来", "err", ingErr)
 				}
-				log.Warn("结果文件读不出来", "err", ingErr)
 			}
 		}
 

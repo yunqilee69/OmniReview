@@ -21,7 +21,7 @@ type TaskKind string
 const (
 	// KindPRReview 审一个 PR 的范围（merge-base(base,head)..head）
 	KindPRReview TaskKind = "pr_review"
-	// KindCodeReview 审一个 ref 或整个仓库（手动 / 定时）
+	// KindCodeReview 审两个分支之间的范围（手动 / 定时）
 	KindCodeReview TaskKind = "code_review"
 )
 

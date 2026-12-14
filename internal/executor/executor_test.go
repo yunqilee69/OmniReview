@@ -66,8 +66,12 @@ func TestProcessAliveChecksCommandLine(t *testing.T) {
 		t.Log("当前进程命令行包含 sh，跳过该断言")
 	}
 
-	// 真的 ocr（这里用 sh 冒充）必须被判为活着
-	cmd := exec.Command("sh", "-c", "sleep 5")
+	// 真的 ocr（这里用 sleep 冒充）必须被判为活着。
+	//
+	// 别用 `sh -c "sleep 5"`：dash/bash 会把单命令优化成直接 exec，
+	// 命令行变成 `sleep 5`，名称里不再有 sh，断言会假失败。
+	e.Engine.OCRBin = "sleep"
+	cmd := exec.Command("sleep", "5")
 	if err := cmd.Start(); err != nil {
 		t.Skipf("无法启动测试子进程: %v", err)
 	}

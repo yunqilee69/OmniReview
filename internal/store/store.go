@@ -502,9 +502,19 @@ func (s *Store) ClaimNext(ctx context.Context) (*Task, error) {
 	// error（含「将于 23:28:24 自动重试」这种时刻）、ocr_status=failed、
 	// exit_code=1。用户看到的就是「数据不同步」。
 	// session_id 必须留着——重试要靠它 --resume 续跑，见 ScheduleRetry。
+	//
+	// 统计字段与 result_json 同理必须一起清：上一轮 29 个文件全失败时
+	// files_reviewed=29，重跑期间面板会继续显示「文件已审 29」，看起来像已经
+	// 审完了；result_json 里的旧 coverage 也会被当成这一轮的进度。
+	//
+	// output_path 也必须清：路径按任务 ID 固定，不清的话重启时 reconcile 会看到
+	// 上一轮那份结果文件还在，把它当成本轮结论收掉——任务刚开跑就被判失败并
+	// 重新排队，attempt 一路涨到上限。清空后由 ocr.Runner 起跑时重新落库。
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE review_task SET status=?, started_at=?, next_retry_at='',
-			error='', message='', ocr_status='', exit_code=0, finished_at=''
+			error='', message='', ocr_status='', exit_code=0, finished_at='',
+			files_reviewed=0, comments_count=0, total_tokens=0, elapsed_ms=0, result_json='',
+			ocr_pid=0, ocr_started_at='', output_path=''
 		WHERE id=? AND status=?`,
 		string(TaskRunning), now, t.ID, string(TaskQueued)); err != nil {
 		return nil, err
@@ -522,6 +532,13 @@ func (s *Store) ClaimNext(ctx context.Context) (*Task, error) {
 	t.OCRStatus = ""
 	t.ExitCode = 0
 	t.FinishedAt = ""
+	t.FilesReviewed = 0
+	t.CommentsCount = 0
+	t.TotalTokens = 0
+	t.ElapsedMS = 0
+	t.OCRPID = 0
+	t.OCRStartedAt = ""
+	t.OutputPath = ""
 	return t, nil
 }
 

@@ -162,7 +162,7 @@ func TestWebhookIgnoresIrrelevantActions(t *testing.T) {
 	}
 }
 
-func TestCreateTaskRequiresHeadSHA(t *testing.T) {
+func TestCreatePRTaskRequiresHeadSHA(t *testing.T) {
 	s, st := newServer(t)
 	seedProject(t, st)
 	rr := do(t, s.Router(), "POST", "/api/tasks", map[string]any{
@@ -173,12 +173,41 @@ func TestCreateTaskRequiresHeadSHA(t *testing.T) {
 	}
 }
 
+func TestCreateCodeTaskRequiresBranchRange(t *testing.T) {
+	s, st := newServer(t)
+	seedProject(t, st)
+
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{name: "workspace", body: map[string]any{"project_id": "prj_1", "kind": "code_review"}},
+		{name: "single commit", body: map[string]any{"project_id": "prj_1", "kind": "code_review", "head_sha": "abc"}},
+		{name: "missing base", body: map[string]any{"project_id": "prj_1", "kind": "code_review", "ref": "feature"}},
+		{name: "missing head", body: map[string]any{"project_id": "prj_1", "kind": "code_review", "base_ref": "main"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := do(t, s.Router(), "POST", "/api/tasks", tc.body, nil)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("应拒绝非分支范围任务，实际 %d body=%s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+
+	rr := do(t, s.Router(), "POST", "/api/tasks", map[string]any{
+		"project_id": "prj_1", "kind": "code_review", "ref": "feature", "base_ref": "main",
+	}, nil)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("有效分支范围应接受，实际 %d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 // 中断语义：排队中立即取消；执行中置标记，交给 worker 收尾。
 func TestCancelQueuedIsImmediate(t *testing.T) {
 	s, st := newServer(t)
 	seedProject(t, st)
 	rr := do(t, s.Router(), "POST", "/api/tasks", map[string]any{
-		"project_id": "prj_1", "kind": "code_review", "head_sha": "abc",
+		"project_id": "prj_1", "kind": "code_review", "ref": "feature", "base_ref": "main",
 	}, nil)
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("code = %d body=%s", rr.Code, rr.Body.String())
