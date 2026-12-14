@@ -131,6 +131,17 @@ type Task struct {
 	Error     string `json:"error"`
 	Message   string `json:"message"`
 
+	// ocr 子进程的现场。合进 serve 之后，一次审查期间面板重启是唯一会
+	// 「没人 wait 子进程」的时刻，全靠这三列把任务认回来。
+	//
+	// OCRPID 复用风险由 OCRStartedAt 兜：pid 会被复用，光看 pid 活着
+	// 会把无关进程当成「还在跑」。
+	OCRPID       int    `json:"ocr_pid"`
+	OCRStartedAt string `json:"ocr_started_at"`
+	// OutputPath 是 ocr --output 的落点，必须确定且可重现：
+	// 否则重启之后连结果文件叫什么都不知道。
+	OutputPath string `json:"output_path"`
+
 	FilesReviewed int   `json:"files_reviewed"`
 	CommentsCount int   `json:"comments_count"`
 	TotalTokens   int   `json:"total_tokens"`

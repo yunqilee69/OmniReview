@@ -1,7 +1,7 @@
 GO ?= go
 BIN ?= omnireview
 
-.PHONY: all build web test vet fmt run-serve run-worker docker docker-up doctor clean
+.PHONY: all build web test vet fmt run-serve dev-web docker docker-up doctor clean
 
 all: test build
 
@@ -27,9 +27,6 @@ dev-web:
 
 run-serve:
 	$(GO) run ./cmd/omnireview serve
-
-run-worker:
-	$(GO) run ./cmd/omnireview worker
 
 doctor:
 	$(GO) run ./cmd/omnireview doctor

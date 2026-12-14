@@ -2,12 +2,21 @@
 // 由调用方直接 message.error()，不做二次翻译。
 
 import type {
-  BuiltinRule, LLMProfile, Project, PullSummary, RuleSet, Settings, SystemStatus, Task, TaskResult,
+  BuiltinRule, LLMProfile, Project, ProjectRule, PullSummary, RulePack, Settings, SystemStatus, Task, TaskResult,
 } from './types'
 
 export interface RulesPreview {
   applied: boolean
-  entries: { id: string; name: string; path: string; merge_system_rule: boolean; content_bytes: number }[]
+  // source 必须有：旧字段 rules_json 的残留也会进 --rule，
+  // 用户得知道这条该去哪儿改。
+  entries: {
+    id: string; name: string; path: string
+    merge_system_rule: boolean; content_bytes: number
+    source?: 'project_rule' | 'legacy_rules_json'
+  }[]
+  rule_path?: string
+  // 非空表示规则本身有问题，审查会直接失败
+  error?: string
   note: string
 }
 
@@ -83,11 +92,18 @@ export const api = {
   // 模型
   listLLM: () => get<LLMProfile[]>('/llm-profiles'),
   saveLLM: (body: unknown) => post<LLMProfile>('/llm-profiles', body),
+  deleteLLM: (id: string) => del(`/llm-profiles/${encodeURIComponent(id)}`),
 
-  // 规则库
-  listRuleSets: () => get<RuleSet[]>('/rule-sets'),
-  saveRuleSet: (body: unknown) => post<RuleSet>('/rule-sets', body),
-  deleteRuleSet: (id: string) => del(`/rule-sets/${encodeURIComponent(id)}`),
+  // 项目规则：归项目所有，不走全局库
+  listProjectRules: (id: string) => get<ProjectRule[]>(`/projects/${encodeURIComponent(id)}/rules`),
+  saveProjectRule: (id: string, body: unknown) =>
+    post<ProjectRule>(`/projects/${encodeURIComponent(id)}/rules`, body),
+  deleteProjectRule: (id: string, ruleID: string) =>
+    del(`/projects/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleID)}`),
+  exportProjectRules: (id: string, ids: string[]) =>
+    post<RulePack>(`/projects/${encodeURIComponent(id)}/rules/export`, { ids }),
+  importProjectRules: (id: string, pack: RulePack) =>
+    post<{ imported: number }>(`/projects/${encodeURIComponent(id)}/rules/import`, pack),
   builtinRules: () => get<{ count: number; rules: BuiltinRule[] }>('/rules/builtin'),
 
   // 配置

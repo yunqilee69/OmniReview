@@ -3,9 +3,9 @@
 自托管的 AI 代码审查管理器。审查引擎用 [Alibaba OpenCodeReview](https://github.com/alibaba/open-code-review)（`ocr`），本项目补的是它缺的那一层：**PR 语义、幂等、覆盖率暴露、严重度门禁、中断续跑、评论回写**。
 
 ```
-PR 事件 ──► serve（秒回 202）──► review_task 表 ──► worker（跑 ocr）──► PR 评论 / IM 通知
-               面板 API + 页面                          │
-                                                        └─► 结构化结果（供下游智能体消费）
+PR 事件 ──► serve（秒回 202）──► review_task 表 ──► 执行器（spawn ocr）──► PR 评论 / IM 通知
+             面板 API + 页面 + 执行器        │
+                                             └─► 结构化结果（供下游智能体消费）
 ```
 
 ## 它解决什么
@@ -15,7 +15,7 @@ PR 事件 ──► serve（秒回 202）──► review_task 表 ──► wor
 | 问题 | omni 的做法 |
 |---|---|
 | PR 的 base/head 语义 | 网关侧显式算 `merge-base(base, head)`，避免把无关提交算进审查范围 |
-| webhook 10 秒超时 vs 单次最久 45 分钟 | 入队 + 异步 worker，入口只做一次数据库写入 |
+| webhook 10 秒超时 vs 单次最久 45 分钟 | 入队后由执行器异步跑，入口只做一次数据库写入 |
 | 同一次 push 被 webhook 和轮询各发现一次 | `UNIQUE(project_id, dedupe_key)`，谁先来谁建任务 |
 | 一个 PR 越审越多份摘要评论 | 摘要评论带 marker，重跑 `PATCH` 更新而不是新增 |
 | 行号不在 diff 内导致 GitHub 422 | 解析 patch 算出可评论行，落不进去的降级进摘要 |
@@ -25,14 +25,18 @@ PR 事件 ──► serve（秒回 202）──► review_task 表 ──► wor
 
 ## 部署形态
 
-**一个镜像，两个进程**（同一镜像不同 `command`）：
+**一个镜像，一个进程**。`serve` 同时承担入口、面板与审查执行器：
 
-| 进程 | 职责 | 为什么分开 |
-|---|---|---|
-| `serve` | webhook 入口、面板 API、面板页面 | 必须随时能秒回，`mem_limit: 512m` |
-| `worker` | 取队列、跑 ocr、回写评论与通知 | 单次最长 45 分钟、可能吃数 GB，`mem_limit: 4g`，崩了自动重启 |
+| 组件 | 职责 |
+|---|---|
+| `serve` | webhook 入口、面板 API 与页面、审查执行器（认领队列 → spawn ocr → 收结果 → 回写） |
+| `ocr` 子进程 | **一个任务一个**。审查本身仍然完全由它做，我们只负责起、等、收 |
 
-**OCR 不是第三个容器**。它是一个 `exec.Command` 子进程，跟着 worker 的信任域走——把它放进独立容器就需要挂 `docker.sock`，等于把宿主机 root 交给一个跑 LLM 生成代码的进程。
+执行器跑在 serve 里，所以升级面板、重启容器会中断正在跑的审查；换来的是少一个进程、少一种「面板正常但没人干活」的状态。进程崩溃留下的残局由启动时的认领逻辑处理（见下）。
+
+**OCR 不是第二个容器**。它是一个 `exec.Command` 子进程，落在 serve 的信任域里——把它拆进独立容器就得挂 `docker.sock`，等于把宿主机 root 交给一个会跑 LLM 的进程。
+
+并发默认 1（`OMNIREVIEW_WORKER_CONCURRENCY`），一次审查就是一个 ocr 子进程，放开之前先想想机器内存和 token 预算。
 
 ### 快速开始
 
@@ -51,8 +55,7 @@ open http://127.0.0.1:7788
 ```bash
 make build
 ./omnireview doctor                 # 自检：ocr / git / 数据库 / 凭据
-./omnireview serve                  # 终端 1
-./omnireview worker                 # 终端 2
+./omnireview serve                  # 入口 + 面板 + 执行器，一个就够
 ```
 
 ## 配置
@@ -127,19 +130,20 @@ app.ts      → **/*.{ts,js,tsx,jsx,...}  rule_docs/ts_js_tsx_jsx.md
 
 一个 Java 仓库里混着 Java + MyBatis XML + SQL + workflow yml 时，**同一次审查会同时应用 4 套不同清单**。这比「一个项目一套规则」更准确，所以 Python / Java / Go 三个项目不需要任何配置差异。
 
-### 项目级规则：规则库 + 项目选用
+### 项目规则
 
-语言规则自动生效，**项目特殊规范**则是两层：
+语言规则自动生效。**这个项目自己的规范**在项目详情里维护，不在配置页：
 
 ```
-配置页 → 规则库（全局维护）        ← 一条规则 = 一个 glob + 一段 Markdown 条目
-        ↓
-项目 → 勾选要用的规则             ← 多对多，同一套规范可被多个项目复用
+项目详情 → 审查规则     ← 一条规则 = 一个 glob + 一段 Markdown
+           勾选后导出   ← 只导出勾中的条目，不是一次性全量
+           导入         ← 整包校验后追加成这个项目的副本
 ```
 
-这样「Java 团队规范」写一次，多个 Java 项目都能勾上；改规则只改一处。
+规则归项目所有。导入导出是快照：改源项目不会改到已经导入的项目。
+同一实例里要复用，也是导出再导入，不做活引用。
 
-规则库条目字段：
+条目字段：
 
 | 字段 | 说明 |
 |---|---|
@@ -149,12 +153,25 @@ app.ts      → **/*.{ts,js,tsx,jsx,...}  rule_docs/ts_js_tsx_jsx.md
 | `merge_system_rule` | `true` 叠加在内置规则之上（默认）；`false` 替换内置 |
 | `enabled` | 停用后不进合并结果，但保留定义 |
 
-配置页还有「查看内置默认规则」：枚举 ocr 自带的 67 条规则（pattern + 完整正文），
-可以点「以此为底新建」把某条内置规则复制成自己的一份再改。
+项目详情还有「查看内置默认规则」：枚举 ocr 自带的规则（pattern + 完整正文），
+可以点「以此为底新建」把某条内置规则复制成这个项目的一份再改。
 
 两个入口的取舍不变：**仓库 `.opencodereview/rule.json`** 适合随代码走的规范；
-**规则库**适合没权限改仓库、或一份规范要多项目共用的情况。项目一旦勾了规则库，
-worker 就会传 `--rule`，仓库那份随之失效（`Custom > Project > Global > Built-in`）。
+**项目规则**适合没权限改仓库、或规范不想进仓库的情况。项目一旦有启用的规则，
+审查就会传 `--rule`，仓库那份随之失效（`Custom > Project > Global > Built-in`）。
+
+已有部署里，启动时会把各项目当时勾选的全局规则抄进项目自己的表，只迁一次。
+没被任何项目选用的旧条目不会自动出现在某个项目里。
+
+项目上那个旧的 `rules_json` 大字段也会一并拆成上面这样的条目（复制成 `旧规则 · <glob>`，
+`merge_system_rule` 原样保留），拆完就清空——留着会让同一条规则被叠第二遍，
+也会让「改哪份才生效」重新变成猜谜。结构不合法的保持原样不清空，
+让审查在合并规则时明确报错，而不是悄悄把用户唯一一份数据删掉。
+
+面板上的「审查会传 --rule / 审查不传 --rule」来自
+`GET /api/projects/{id}/rules/preview`，不是前端写死的判断：两边说的必须是同一件事。
+预览把停用条目不列出，旧字段的残留会标成 `source: legacy_rules_json`；
+`error` 非空表示规则本身不合法，审查会直接失败。
 
 ### 思考强度
 
@@ -202,7 +219,7 @@ React 18 + Ant Design 5 + TypeScript + Vite。三个一级页面：
 |---|---|
 | **项目** | 卡片式项目列表（每张卡显示最近一次审查的状态与发现数）→ 点进项目详情 |
 | **日志** | 全部审查任务的查询页：项目 / 状态 / 类型 / 日期区间过滤，分页，点行看详情 |
-| **配置** | 模型（含思考强度档位）、规则库、Webhook、新建项目默认值 |
+| **配置** | 模型（含思考强度档位）、Webhook、新建项目默认值 |
 
 项目详情里可以直接发起审查：
 
@@ -271,7 +288,8 @@ POST /api/tasks         创建 → queued
 GET  /api/tasks/{id}    查状态
 GET  /api/tasks/{id}/result   取实际审查结果与信息
 POST /api/tasks/{id}/cancel   中断（排队中=立即；执行中=置标记，数秒内终止子进程）
-POST /api/tasks/{id}/resume   续跑（复用 ocr session，不重复消耗已完成的文件）
+POST /api/tasks/{id}/retry    重试（清零重试计数、立刻排队；有 session 就接着它跑）
+POST /api/tasks/{id}/resume   续跑（等价于 retry 的「带 session」形态，保留给 API 调用方）
 POST /api/tasks/{id}/redispatch  只重发评论/通知，不重跑审查
 ```
 
@@ -353,39 +371,48 @@ POST /webhook/github      头：X-GitHub-Event: pull_request
 
 **中断**：`ocr` 收到 SIGTERM 后仍会把已得结果落盘，并在 stderr 给出 `--resume <session_id>`。所以中断是**暂停**而不是丢弃。本项目为此专门把 `cmd.Cancel` 从默认的 SIGKILL 改成 SIGTERM——否则拿不到 session，续跑就变成了重跑。
 
-## 「为什么任务一直排队」——心跳与看门狗
+## 「为什么任务一直排队」——心跳、认领与看门狗
 
-一个镜像两个进程，`serve` 自己看不到 `worker` 是否活着。所以：
+执行器跑在 serve 进程里，所以「谁在干活」不再是一个外部依赖。仍然保留心跳，
+是因为它回答的是另一个问题：**执行循环还活着吗**。面板能建任务、能显示「排队中」，
+但执行循环要是停了（panic 逃逸、卡在系统调用上），任务会一直没人取——
+这是最难排查的一类卡住，必须一眼看出来。
 
-- **worker 每 5 秒写一次心跳**（`worker_heartbeat` 表）
-- `GET /api/status` 返回 `worker.online`、队列构成、以及一句人话结论 `hint`
-- 面板顶部有状态条（实现在 `web/src/components/StatusBar.tsx`，每 10 秒轮询一次）：worker 离线 → 红色横幅写明「任务不会被取走」；
-  有任务在退避等待 → 黄色横幅带下次重跑时间；正常执行 → 蓝色一行
-
-判定逻辑：
+- 执行器每 5 秒写一次心跳（`worker_heartbeat` 表）
+- `GET /api/status` 返回 `executor.online`、队列构成、并发上限，以及一句人话结论 `hint`
+- 面板顶部状态条（`web/src/components/StatusBar.tsx`，每 10 秒轮询）：心跳断了 → 红色横幅写明「任务不会被取走」；
+  有任务在退避等待 → 黄色横幅带下次重跑时间；正常 → 蓝色一行
 
 | 情况 | 面板显示 | 任务会怎样 |
 |---|---|---|
-| worker 从没启动过 | 红色：请运行 `docker compose up` 或 `omnireview worker` | 一直排队 |
-| worker 心跳超 30 秒 | 红色：worker 已离线 | 一直排队，直到它回来 |
-| worker 在线、有任务在执行 | 蓝色：串行处理，其余排队 | 数秒内被取走 |
+| 执行器还没开始心跳 | 红色：serve 可能刚启动或启动即退出，看日志 | 一直排队 |
+| 心跳超 30 秒没更新 | 红色：执行器停止 | 一直排队，重启 serve 才恢复 |
+| 执行器在线、有任务在跑 | 蓝色：到并发上限的其余排队 | 数秒内被取走 |
 | 任务在自动重试退避中 | 黄色：最早 X 点重跑 | 到点自动重跑 |
 
-### 看门狗（常驻在 serve 里）
+### 重启之后：靠任务表里的现场把任务认回来
 
-worker 被 `SIGKILL`（OOM、`docker kill`、`kill -9`）时没机会收尾，任务会永远停在
-`running`。只靠固定时长的 stale 判定意味着用户要盯着一个永远「执行中」的任务等两小时。
+审查跑在 serve 里，「serve 被重启」就等于「等着 `cmd.Wait()` 的那个 goroutine 没了」。
+所以任务的 pid、启动时刻、结果落点都写在 `review_task` 里，启动时按三条线索依次认领：
 
-所以 serve 每 60 秒跑一次清理：
+| 线索 | 含义 | 动作 |
+|---|---|---|
+| 结果文件在（`output_path`） | ocr 已经跑完并落盘 | 直接收尾落库，**不重跑** |
+| 进程还在（`ocr_pid` + 命令行校验） | serve 死了但 ocr 还活着 | 轮询等它退出，退出后收结果 |
+| 都没有 | 两边都没了 | 带 `session_id` 重排，下次 `--resume` 续跑 |
 
-| 条件 | 动作 |
-|---|---|
-| **没有** worker 在线，且有 `running` 超过 3 分钟 | 立刻重排（进程已不存在，不可能还在推进） |
-| 有 worker 在线，且有 `running` 超过 `OMNIREVIEW_WORKER_STALE_AFTER`（默认 2h） | 重排（避免误杀正常长任务） |
+为了让前两条成立，`ocr.Runner.Run` 做了三件事，少一件都会让「父进程重启、子进程继续跑」变成空话：
 
-放在 serve 而不是 worker 的原因很直接：要处理的场景恰恰是「worker 已经不在了」。
+1. `Stdout`/`Stderr` 落**文件**。指向 `bytes.Buffer` 时 `os/exec` 会建管道 + 拷贝 goroutine，父进程一死读端就没了，管道写满 64KB 子进程就卡死或死在 EPIPE 上
+2. 结果路径由调用方给定且确定（`data/ocr-out/<task_id>.json`），不再是随机临时名 + `defer os.Remove`
+3. `SysProcAttr{Setpgid: true}`，终端 Ctrl-C 或容器给整个进程组发信号时不连带打死 ocr
 
-worker 自己优雅退出（SIGTERM）时也会把手上那条任务放回队列，不必等看门狗。
+`ocr_pid` 的存活判断会额外校验命令行里还带着 ocr 可执行文件名：pid 会被复用，
+只看 pid 活着会把无关进程当成「还在跑」。
+
+还有一层兜底：执行器每 5 分钟把停在 `running` 超过 `OMNIREVIEW_WORKER_STALE_AFTER`（默认 2h）
+的任务重新排队，防止 `kill -9` / 断电留下永远卡住的任务。serve 优雅退出（SIGTERM）时
+也会把手上那条任务带着 session 放回队列。
 
 ## 失败与重试：两层，各管一段
 
@@ -420,23 +447,24 @@ ocr 的重试窗口只有十几秒，而供应商限流常常持续几分钟。�
 
 1. **重试复用 `--resume <session_id>`**，所以不是从头再烧一遍 token——已经审完的文件会被跳过。
 2. **有上限**：项目的 `max_attempts`（默认 3，0 表示不重试）。超限后任务终结，消息里写明「已达自动重试上限」。
+3. **重试时刻只存在 `next_retry_at` 里**，不拼进 `error` 文案。拼进去的话，任务被重新取走、乃至失败终结之后，那句「将于 23:28:24 自动重试」还躺在库里，面板就会显示「执行中 + 三分钟前说会重试」这种自相矛盾的画面。同理，重新取任务时会把上一轮的 `error` / `message` / `ocr_status` / `exit_code` 清空，只留 `session_id`（续跑要用）。
 
-面板上能看到任务的 `attempt` 次数、`next_retry_at` 时间，任务详情页有「重试」按钮（清零计数立刻重跑，适合你已经修好配置之后）。
+面板上能看到任务的 `attempt` 次数、`next_retry_at` 时间，任务详情页只有一个「重试」按钮：清零计数后立刻排队，**有 session 就接着它跑**（已审/已失败的文件不重审，不重复烧 token）。想要全新上下文就重新发一次审查——那会创建新任务、新 session。执行中的任务想重来，先「中断」再「重试」，本质就是续跑。
 
-> 另外 worker 启动时、以及每 5 分钟会把停在 `running` 超过 `OMNIREVIEW_WORKER_STALE_AFTER`（默认 2h）的任务重新排队，防止进程崩溃留下永远卡住的任务。
+> 另外执行器启动时、以及每 5 分钟会把停在 `running` 超过 `OMNIREVIEW_WORKER_STALE_AFTER`（默认 2h）的任务重新排队，防止进程崩溃留下永远卡住的任务。
 
 ## 目录结构
 
 ```
-cmd/omnireview/        命令行入口：serve / worker / doctor
+cmd/omnireview/        命令行入口：serve / doctor
 internal/ocr/          ocr 子进程调用、JSON 契约、指纹、git 范围计算
 internal/store/        SQLite schema 与查询（手写 SQL，无 ORM）
 internal/review/       任务创建、执行引擎、finding 归一
 internal/dispatch/     评论/通知渲染与投递
 internal/github/       最小 GitHub 客户端 + diff 行映射
 internal/api/          webhook 入站与面板 REST
-internal/webui/        内嵌面板（无构建链）
-internal/worker/       worker 主循环
+internal/webui/        内嵌面板（go:embed 产物）
+internal/executor/     审查执行器（serve 内跑）：认领队列、spawn/收尾 ocr、重启认领
 ```
 
 ## 已知限制

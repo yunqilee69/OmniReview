@@ -47,8 +47,11 @@ type GitHubConfig struct {
 
 type WorkerConfig struct {
 	PollInterval time.Duration `yaml:"poll_interval"`
-	// StaleAfter 超过这个时长仍停在 running 的任务会被重新排队（worker 崩溃恢复）
+	// StaleAfter 超过这个时长仍停在 running 的任务会被重新排队（进程崩溃恢复）
 	StaleAfter time.Duration `yaml:"stale_after"`
+	// Concurrency 同时跑几个审查。
+	// 默认 1：一次审查就是一个 ocr 子进程，放开之前先想想机器和 token 预算。
+	Concurrency int `yaml:"concurrency"`
 }
 
 type LogConfig struct {
@@ -61,7 +64,7 @@ func Default() Config {
 		Server:  ServerConfig{Addr: "127.0.0.1:7788", PublicBaseURL: "http://127.0.0.1:7788"},
 		OCR:     OCRConfig{Bin: "ocr"},
 		GitHub:  GitHubConfig{APIBase: "https://api.github.com"},
-		Worker:  WorkerConfig{PollInterval: 2 * time.Second, StaleAfter: 2 * time.Hour},
+		Worker:  WorkerConfig{PollInterval: 2 * time.Second, StaleAfter: 2 * time.Hour, Concurrency: 1},
 		Log:     LogConfig{Level: "info"},
 		DataDir: "data",
 		// DBPath / OCR.Home 留空，由 normalize 从 DataDir 派生：
@@ -140,6 +143,11 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("OMNIREVIEW_WORKER_STALE_AFTER"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			c.Worker.StaleAfter = d
+		}
+	}
+	if v := os.Getenv("OMNIREVIEW_WORKER_CONCURRENCY"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.Worker.Concurrency = n
 		}
 	}
 }

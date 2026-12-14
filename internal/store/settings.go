@@ -14,6 +14,12 @@ const (
 	SetDefaultEffort  = "default_effort"
 	SetDefaultTimeout = "default_timeout_min"
 	SetDefaultConcurr = "default_concurrency"
+	// SetRulesMigrated 标记「全局规则库已按当时的选用抄进各项目」。
+	// 只迁一次：再迁会把用户后来改过的项目规则再复制一份。
+	SetRulesMigrated = "rules_migrated_v1"
+	// SetRulesJSONMigrated 标记「旧的 project.rules_json 已拆成 project_rule 行」。
+	// 和上面那个标记分开：老库可能已经迁过全局库，但还没迁这份大 JSON。
+	SetRulesJSONMigrated = "rules_json_migrated_v1"
 )
 
 // GetSetting 读一个设置；不存在返回空串而不是错误——

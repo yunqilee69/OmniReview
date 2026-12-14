@@ -6,8 +6,8 @@ import (
 	"errors"
 )
 
-// RuleSet 是规则库里的一条规则：一个 glob + 一段 Markdown 规范。
-// 全局维护、项目选用，所以同一套「Java 团队规范」能被多个项目复用。
+// RuleSet 是旧的全局规则库条目，只给启动迁移读。
+// 新规则写在 project_rule，不再往这里追加。
 type RuleSet struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`

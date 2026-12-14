@@ -15,9 +15,13 @@ ocr:
 github:
   api_base: https://api.github.com
 
+# 审查执行器（跑在 serve 内）
 worker:
   poll_interval: 2s
+  # 超过这个时长仍停在 running 会被重新排队（进程被杀/断电的兜底）
   stale_after: 2h
+  # 同时跑几个审查：一次审查就是一个 ocr 子进程
+  concurrency: 1
 
 log:
   level: info

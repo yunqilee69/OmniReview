@@ -1,9 +1,11 @@
 // Command omnireview 是一个自托管的 AI 代码审查管理器。
 //
-// 单一镜像、两个进程：
+// 单一进程：
 //
-//	omnireview serve    webhook 入口 + 面板 API + 面板页面
-//	omnireview worker   取队列、跑 ocr、回写 PR 与通知
+//	omnireview serve    webhook 入口 + 面板 API + 面板页面 + 审查执行器
+//
+// 审查仍然是一个任务一个独立的 ocr 子进程；执行它的循环、pid 与结果落点
+// 都在 serve 里（见 internal/executor），所以 ocr 子进程自己的生命周期不变。
 //
 // 审查引擎是 Alibaba OpenCodeReview（ocr），本项目提供的是它缺的流程层：
 // PR 语义、幂等、覆盖率暴露、严重度门禁、中断续跑、评论回写。
@@ -26,12 +28,12 @@ import (
 	"github.com/yunqilee69/omnireview/internal/api"
 	"github.com/yunqilee69/omnireview/internal/config"
 	"github.com/yunqilee69/omnireview/internal/dispatch"
+	"github.com/yunqilee69/omnireview/internal/executor"
 	"github.com/yunqilee69/omnireview/internal/ocr"
 	"github.com/yunqilee69/omnireview/internal/review"
 	"github.com/yunqilee69/omnireview/internal/secret"
 	"github.com/yunqilee69/omnireview/internal/store"
 	"github.com/yunqilee69/omnireview/internal/webui"
-	"github.com/yunqilee69/omnireview/internal/worker"
 )
 
 const version = "0.1.0"
@@ -47,8 +49,6 @@ func main() {
 	switch cmd {
 	case "serve":
 		must(runServe(args))
-	case "worker":
-		must(runWorker(args))
 	case "doctor":
 		must(runDoctor(args))
 	case "version", "-v", "--version":
@@ -66,8 +66,7 @@ func usage() {
 	fmt.Print(`omnireview — 自托管 AI 代码审查管理器
 
 用法:
-  omnireview serve    [--config config.yaml]     启动 webhook 入口与管理面板
-  omnireview worker   [--config config.yaml]     启动审查 worker
+  omnireview serve    [--config config.yaml]     启动面板、webhook 入口与审查执行器
   omnireview doctor   [--config config.yaml]     环境自检（ocr / git / 凭据 / 端点）
   omnireview version
 
@@ -129,7 +128,7 @@ func newLogger(level string) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: lv}))
 }
 
-// build 组装各层依赖，serve 与 worker 共用。
+// build 组装各层依赖（serve 与 doctor 共用同一套初始化）。
 func build(cfg config.Config, log *slog.Logger) (*store.Store, *secret.Box, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
@@ -176,10 +175,30 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 看门狗：worker 被 SIGKILL 时任务会停在 running，只有常驻的 serve 能收拾
-	jan := &api.Janitor{Store: st, Log: log,
-		StaleAfter: cfg.Worker.StaleAfter, OfflineGrace: 3 * time.Minute}
-	go jan.Run(ctx)
+	// 执行器：认领队列、spawn ocr 子进程、收结果、分发。
+	// 它和 HTTP 共用一个进程，所以一个任务一个子进程的成本模型没变，
+	// 变的是「谁 wait」——以及 serve 重启后靠任务表里的现场把任务认回来。
+	eng := &review.Engine{
+		Store:     st,
+		Box:       box,
+		Repos:     &ocr.RepoCache{Root: filepath.Join(cfg.DataDir, "repos")},
+		OCRBin:    cfg.OCR.Bin,
+		OCRHome:   cfg.OCR.Home,
+		OutputDir: filepath.Join(cfg.DataDir, "ocr-out"),
+		Log:       log,
+	}
+	ex := &executor.Executor{
+		Store: st, Engine: eng, Dispatcher: dsp, Log: log,
+		Concurrency:  cfg.Worker.Concurrency,
+		PollInterval: cfg.Worker.PollInterval,
+		StaleAfter:   cfg.Worker.StaleAfter,
+	}
+	go func() {
+		if rerr := ex.Run(ctx); rerr != nil && rerr != context.Canceled {
+			log.Error("执行器退出", "err", rerr)
+			stop()
+		}
+	}()
 
 	go func() {
 		log.Info("serve 启动", "addr", cfg.Server.Addr, "db", cfg.DBPath)
@@ -194,40 +213,6 @@ func runServe(args []string) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return httpSrv.Shutdown(shutCtx)
-}
-
-func runWorker(args []string) error {
-	cfg, log, err := parseCommon(args)
-	if err != nil {
-		return err
-	}
-	st, box, err := build(cfg, log)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	engine := &review.Engine{
-		Store:   st,
-		Box:     box,
-		Repos:   &ocr.RepoCache{Root: filepath.Join(cfg.DataDir, "repos")},
-		OCRBin:  cfg.OCR.Bin,
-		OCRHome: cfg.OCR.Home,
-		Log:     log,
-	}
-	dsp := &dispatch.Dispatcher{Store: st, Box: box, Log: log,
-		GitHubAPIBase: cfg.GitHub.APIBase}
-
-	host, _ := os.Hostname()
-	w := &worker.Worker{
-		InstanceID: fmt.Sprintf("%s-%d", host, os.Getpid()),
-		Store:      st, Engine: engine, Dispatcher: dsp, Log: log,
-		PollInterval: cfg.Worker.PollInterval,
-		StaleAfter:   cfg.Worker.StaleAfter,
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	return w.Run(ctx)
 }
 
 // runDoctor 做环境自检。
@@ -269,7 +254,7 @@ func runDoctor(args []string) error {
 
 	if len(projs) == 0 || len(profs) == 0 {
 		fmt.Println()
-		fmt.Println("提示：先在面板里登记至少一个项目与一份 LLM 配置，worker 才有活可干。")
+		fmt.Println("提示：先在面板里登记至少一个项目与一份 LLM 配置，审查执行器才有活可干。")
 	}
 	// 验证能解开已存凭据（主密钥错位会导致运行期全部失败）
 	for _, p := range projs {

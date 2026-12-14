@@ -2,10 +2,10 @@ import { Alert, Space, Tooltip, Typography } from 'antd'
 import { CheckCircleFilled, CloseCircleFilled, WarningFilled } from '@ant-design/icons'
 import type { SystemStatus } from '../types'
 
-/** 顶栏右侧的状态点：一眼看出 worker 在不在 */
+/** 顶栏右侧的状态点：一眼看出审查执行器在不在 */
 export function StatusPill({ status }: { status: SystemStatus | null }) {
   if (!status) return null
-  const online = status.worker.online
+  const online = status.executor.online
   const q = status.queue
   const waiting = q.queued + q.waiting_retry
   const color = online ? '#34d399' : '#ff5d5d'
@@ -15,12 +15,12 @@ export function StatusPill({ status }: { status: SystemStatus | null }) {
 
   const tip = (
     <div style={{ fontSize: 12 }}>
-      <div>{online ? `worker 在线（${status.worker.online_count} 个）` : '没有在线 worker'}</div>
+      <div>{online ? `执行器在线（并发上限 ${status.executor.concurrency}）` : '执行器没有心跳'}</div>
       <div>运行中 {q.running} · 排队 {q.queued} · 待重试 {q.waiting_retry}</div>
       <div style={{ opacity: 0.8, marginTop: 4 }}>{status.hint}</div>
-      {status.worker.instances.length > 0 && (
+      {status.executor.instances.length > 0 && (
         <div style={{ opacity: 0.7, marginTop: 4 }}>
-          {status.worker.instances.map((i) => (
+          {status.executor.instances.map((i) => (
             <div key={i.id}>{i.host} · pid {i.pid} · {i.age_seconds}s 前心跳</div>
           ))}
         </div>
@@ -33,28 +33,28 @@ export function StatusPill({ status }: { status: SystemStatus | null }) {
       <Space size={6} style={{ cursor: 'default', paddingRight: 4 }}>
         {icon}
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {online ? (waiting > 0 ? `${waiting} 个待跑` : '空闲') : 'worker 离线'}
+          {online ? (waiting > 0 ? `${waiting} 个待跑` : '空闲') : '执行器停止'}
         </Typography.Text>
       </Space>
     </Tooltip>
   )
 }
 
-/** 离线时的横幅：必须显眼，否则用户会一直等一个永远不会跑的任务 */
+/** 执行器停摆时的横幅：必须显眼，否则用户会一直等一个永远不会跑的任务 */
 export function StatusBanner({ status }: { status: SystemStatus | null }) {
   if (!status) return null
   const q = status.queue
-  if (!status.worker.online) {
+  if (!status.executor.online) {
     return (
       <Alert
         type="error" banner showIcon
-        message="没有在线的 worker —— 排队的任务不会被取走"
+        message="审查执行器没有心跳 —— 排队的任务不会被取走"
         description={
           <>
             {status.hint}
             <br />
-            请确认 <code>worker</code> 进程或容器在运行（<code>docker compose ps</code> /
-            <code>omnireview worker</code>）。超过 {status.offline_after_seconds} 秒没有心跳即判定离线。
+            执行器跑在 <code>serve</code> 进程里，心跳停了就是执行循环停了：
+            重启 serve 并查看日志（超 {status.offline_after_seconds} 秒无心跳即判定失效）。
           </>
         }
       />

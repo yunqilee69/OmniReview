@@ -85,10 +85,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, taskID string) error {
 	}
 	if needsGitHub && hasPR {
 		token, terr := d.Box.Open(proj.AccessTokenEnc)
-		if terr != nil || token == "" {
-			d.record(ctx, taskID, ChannelPRSummary, "github",
-				"skipped", 0, "缺少仓库访问令牌，无法回写 PR")
-		} else {
+		// 拿不到令牌就只把 client 留空，原因交给下面的渠道循环逐条记录。
+		// 这里不再额外记一条：否则同一个「缺令牌」会在 dispatch 表里出现两行
+		// （target=github 与 target=pr），面板上像是发了两次、失败两次。
+		if terr == nil && token != "" {
 			gh = github.New(d.GitHubAPIBase, token)
 		}
 	}
@@ -99,6 +99,13 @@ func (d *Dispatcher) Dispatch(ctx context.Context, taskID string) error {
 	var inlineCount int
 	for _, t := range targets {
 		if !t.Enabled {
+			continue
+		}
+		// 非 PR 任务（分支 / 提交审查）根本没有 PR 可回写：连「跳过」记录都不留。
+		//
+		// 之前每个 code_review 任务都会在这里落一条「该任务不是 PR 审查（没有 PR 号），
+		// 跳过 PR 回写」，面板上看着像「跑完了却什么都没发生」，实际是本来无处可写。
+		if !hasPR && (t.Channel == ChannelPRSummary || t.Channel == ChannelPRLineComment) {
 			continue
 		}
 		switch t.Channel {

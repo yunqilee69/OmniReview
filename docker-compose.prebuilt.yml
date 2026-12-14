@@ -2,8 +2,8 @@
 #
 #   docker compose -f docker-compose.prebuilt.yml up -d --build
 #
-# 与根目录 docker-compose.yml 的拓扑完全一致：一个镜像两个进程。
-# 唯一的差别是镜像由本地预编译二进制构建，不依赖 golang 基础镜像。
+# 与根目录 docker-compose.yml 的拓扑完全一致：一个镜像一个服务，
+# 审查作为 ocr 子进程在 serve 里跑。
 
 name: omnireview
 
@@ -22,29 +22,16 @@ services:
       - "${OMNIREVIEW_PORT:-7788}:7788"
     volumes:
       - ./data:/data
+      # 内网裸仓库只读挂载：这样 repo_url 可以填 /git/nebula.git，
+      # 不必给容器配 GitHub 凭据。不需要就整段删掉。
+      - /app/jenkins/data/git:/git:ro
     environment:
       OMNIREVIEW_WEBHOOK_SECRET: "${OMNIREVIEW_WEBHOOK_SECRET:-}"
       OMNIREVIEW_ADMIN_TOKEN: "${OMNIREVIEW_ADMIN_TOKEN:-}"
       OMNIREVIEW_PUBLIC_BASE_URL: "${OMNIREVIEW_PUBLIC_BASE_URL:-http://10.0.0.1:7788}"
       OMNIREVIEW_GITHUB_API_BASE: "${OMNIREVIEW_GITHUB_API_BASE:-https://api.github.com}"
-      OMNIREVIEW_LOG_LEVEL: "${OMNIREVIEW_LOG_LEVEL:-info}"
-    mem_limit: 512m
-
-  omnireview-worker:
-    image: omnireview:${OMNIREVIEW_TAG:-0.1.0}
-    container_name: omnireview-worker
-    command: ["worker"]
-    restart: unless-stopped
-    volumes:
-      - ./data:/data
-      # 内网裸仓库只读挂载：这样 repo_url 可以填 /git/nebula.git，
-      # 不必给容器配 GitHub 凭据。不需要就整段删掉。
-      - /app/jenkins/data/git:/git:ro
-    environment:
-      OMNIREVIEW_GITHUB_API_BASE: "${OMNIREVIEW_GITHUB_API_BASE:-https://api.github.com}"
+      OMNIREVIEW_WORKER_CONCURRENCY: "${OMNIREVIEW_WORKER_CONCURRENCY:-1}"
       OMNIREVIEW_WORKER_POLL: "${OMNIREVIEW_WORKER_POLL:-2s}"
       OMNIREVIEW_WORKER_STALE_AFTER: "${OMNIREVIEW_WORKER_STALE_AFTER:-2h}"
       OMNIREVIEW_LOG_LEVEL: "${OMNIREVIEW_LOG_LEVEL:-info}"
     mem_limit: 4g
-    depends_on:
-      - omnireview

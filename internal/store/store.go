@@ -20,6 +20,9 @@ var schemaSQL string
 // ErrNotFound 由各查询在无结果时返回。
 var ErrNotFound = errors.New("not found")
 
+// ErrInUse 表示这条记录还被别的东西引用着，删了会连带弄坏别人的配置。
+var ErrInUse = errors.New("仍被引用")
+
 // Store 是 SQLite 之上的薄封装。刻意不用 ORM：
 // 这里的查询都带并发语义（claim / 唯一约束 / 部分索引），手写 SQL 更不容易出错。
 type Store struct {
@@ -58,6 +61,14 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf(" migrate: %w", err)
 	}
+	if err := st.migrateRuleLibrary(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate rules: %w", err)
+	}
+	if err := st.migrateLegacyRulesJSON(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate rules_json: %w", err)
+	}
 	return st, nil
 }
 
@@ -77,6 +88,9 @@ func (s *Store) migrate() error {
 		{"project", "thinking", "ALTER TABLE project ADD COLUMN thinking TEXT NOT NULL DEFAULT ''"},
 		{"llm_profile", "thinking_options", "ALTER TABLE llm_profile ADD COLUMN thinking_options TEXT NOT NULL DEFAULT '[]'"},
 		{"llm_profile", "default_thinking", "ALTER TABLE llm_profile ADD COLUMN default_thinking TEXT NOT NULL DEFAULT ''"},
+		{"review_task", "ocr_pid", "ALTER TABLE review_task ADD COLUMN ocr_pid INTEGER NOT NULL DEFAULT 0"},
+		{"review_task", "ocr_started_at", "ALTER TABLE review_task ADD COLUMN ocr_started_at TEXT NOT NULL DEFAULT ''"},
+		{"review_task", "output_path", "ALTER TABLE review_task ADD COLUMN output_path TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range alters {
 		has, err := s.hasColumn(a.table, a.column)
@@ -136,6 +150,29 @@ func (s *Store) UpsertLLMProfile(ctx context.Context, p *LLMProfile) error {
 		p.ID, p.Name, p.BaseURL, p.Model, p.Protocol, p.TokenEnc,
 		orEmpty(p.ThinkingOptions, "[]"), p.DefaultThinking, p.CreatedAt, p.UpdatedAt)
 	return err
+}
+
+// DeleteLLMProfile 删除一份模型配置。
+//
+// 仍被项目引用时**拒绝删除**：删掉之后那些项目会在下次审查时「加载模型配置失败」，
+// 而用户点删除的那一刻完全看不出这个后果。宁可让他先去项目里换掉。
+func (s *Store) DeleteLLMProfile(ctx context.Context, id string) error {
+	var used int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM project WHERE llm_profile_id=?`, id).Scan(&used); err != nil {
+		return err
+	}
+	if used > 0 {
+		return fmt.Errorf("%w：还有 %d 个项目在用这份配置，请先在项目里换掉", ErrInUse, used)
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM llm_profile WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) GetLLMProfile(ctx context.Context, id string) (*LLMProfile, error) {
@@ -280,7 +317,8 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 const taskCols = `id,project_id,kind,trigger_source,dedupe_key,pr_number,title,
 	base_ref,head_ref,base_sha,head_sha,merge_base_sha,background,status,cancel_requested,attempt,next_retry_at,
 	session_id,ocr_status,exit_code,error,message,files_reviewed,comments_count,
-	total_tokens,elapsed_ms,created_at,started_at,finished_at`
+	total_tokens,elapsed_ms,created_at,started_at,finished_at,
+	ocr_pid,ocr_started_at,output_path`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
@@ -290,7 +328,8 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 		&t.PRNumber, &t.Title, &t.BaseRef, &t.HeadRef, &t.BaseSHA, &t.HeadSHA,
 		&t.MergeBaseSHA, &t.Background, &status, &cancelReq, &t.Attempt, &t.NextRetryAt, &t.SessionID, &t.OCRStatus,
 		&t.ExitCode, &t.Error, &t.Message, &t.FilesReviewed, &t.CommentsCount,
-		&t.TotalTokens, &t.ElapsedMS, &t.CreatedAt, &t.StartedAt, &t.FinishedAt); err != nil {
+		&t.TotalTokens, &t.ElapsedMS, &t.CreatedAt, &t.StartedAt, &t.FinishedAt,
+		&t.OCRPID, &t.OCRStartedAt, &t.OutputPath); err != nil {
 		return nil, err
 	}
 	t.Kind = TaskKind(kind)
@@ -310,14 +349,14 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) (*Task, bool, error) {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO review_task(`+taskCols+`)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.ProjectID, string(t.Kind), t.TriggerSource, t.DedupeKey,
 		t.PRNumber, t.Title, t.BaseRef, t.HeadRef, t.BaseSHA, t.HeadSHA,
 		t.MergeBaseSHA, t.Background, string(t.Status), b2i(t.CancelRequested),
 		t.Attempt, t.NextRetryAt, t.SessionID,
 		t.OCRStatus, t.ExitCode, t.Error, t.Message, t.FilesReviewed,
 		t.CommentsCount, t.TotalTokens, t.ElapsedMS, t.CreatedAt, t.StartedAt,
-		t.FinishedAt)
+		t.FinishedAt, t.OCRPID, t.OCRStartedAt, t.OutputPath)
 	if err != nil {
 		if isUniqueViolation(err) && t.DedupeKey != "" {
 			existing, gerr := s.FindTaskByDedupe(ctx, t.ProjectID, t.DedupeKey)
@@ -457,15 +496,32 @@ func (s *Store) ClaimNext(ctx context.Context) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 开跑时把「上一轮的结论」清掉。
+	//
+	// 不清的后果是面板前后矛盾：任务已经回到 running，页面上却还挂着上一轮的
+	// error（含「将于 23:28:24 自动重试」这种时刻）、ocr_status=failed、
+	// exit_code=1。用户看到的就是「数据不同步」。
+	// session_id 必须留着——重试要靠它 --resume 续跑，见 ScheduleRetry。
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE review_task SET status=?, started_at=?, next_retry_at='' WHERE id=? AND status=?`,
+		UPDATE review_task SET status=?, started_at=?, next_retry_at='',
+			error='', message='', ocr_status='', exit_code=0, finished_at=''
+		WHERE id=? AND status=?`,
 		string(TaskRunning), now, t.ID, string(TaskQueued)); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	// 返回的必须是 claim **之后**的样子：拿着上一轮残留的 error/ocr_status
+	// 去跑新的一轮，既会误导日志，也会让调用方以为上一轮的结论还成立。
 	t.Status = TaskRunning
+	t.StartedAt = now
+	t.NextRetryAt = ""
+	t.Error = ""
+	t.Message = ""
+	t.OCRStatus = ""
+	t.ExitCode = 0
+	t.FinishedAt = ""
 	return t, nil
 }
 
@@ -484,13 +540,19 @@ type TaskFinish struct {
 	ResultJSON    string
 }
 
+// FinishTask 写终态。
+//
+// session_id 用「非空才覆盖」：这一轮连结果文件都没产出时（ocr 找不到、
+// 进程被 OOM 杀掉），f.SessionID 是空的，直接覆盖会把上一轮可用的 session
+// 抹掉——面板上的「续跑」就此变成灰的，只能从零再烧一遍 token。
 func (s *Store) FinishTask(ctx context.Context, id string, f TaskFinish) error {
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE review_task SET status=?, finished_at=?, session_id=?, ocr_status=?,
-			exit_code=?, error=?, message=?, files_reviewed=?, comments_count=?,
+		UPDATE review_task SET status=?, finished_at=?,
+			session_id=CASE WHEN ?<>'' THEN ? ELSE session_id END,
+			ocr_status=?, exit_code=?, error=?, message=?, files_reviewed=?, comments_count=?,
 			total_tokens=?, elapsed_ms=?, merge_base_sha=?, result_json=?
 		WHERE id=?`,
-		string(f.Status), Now(), f.SessionID, f.OCRStatus, f.ExitCode, f.Error,
+		string(f.Status), Now(), f.SessionID, f.SessionID, f.OCRStatus, f.ExitCode, f.Error,
 		f.Message, f.FilesReviewed, f.CommentsCount, f.TotalTokens, f.ElapsedMS,
 		f.MergeBaseSHA, f.ResultJSON, id)
 	return err
@@ -533,13 +595,14 @@ func (s *Store) IsCancelRequested(ctx context.Context, id string) (bool, error) 
 	return v != 0, err
 }
 
-// RequeueRunning 用于 worker 崩溃后的恢复：把长时间停在 running 的任务放回队列。
+// RequeueStale 用于执行器崩溃后的恢复：把长时间停在 running 的任务放回队列。
 // 不支持续跑（session 可能不完整），但比永远卡住好。
 func (s *Store) RequeueStale(ctx context.Context, olderThan string) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE review_task SET status=?, error=?, started_at=''
+		UPDATE review_task SET status=?, error=?, started_at='',
+			ocr_pid=0, ocr_started_at=''
 		WHERE status=? AND started_at<?`,
-		string(TaskQueued), "worker 重启，任务重新排队", string(TaskRunning), olderThan)
+		string(TaskQueued), "执行器重启，任务重新排队", string(TaskRunning), olderThan)
 	if err != nil {
 		return 0, err
 	}
@@ -758,14 +821,21 @@ func isUniqueViolation(err error) bool {
 
 // ScheduleRetry 把失败任务放回队列，并设定下次重试时间。
 //
-// 保留 session_id：ocr 的 --resume 会复用已完成的文件，
-// 所以重试不是「从头再烧一遍 token」，而是接着上次的进度跑。
-func (s *Store) ScheduleRetry(ctx context.Context, id string, attempt int, nextAt time.Time, errMsg string) error {
+// sessionID 必须一起写进来：ocr 的 --resume 会复用已完成的文件，
+// 所以重试是接着上次的进度跑，不重新烧一遍 token。之前这里漏了它，
+// 结果每次自动重试都开了新 session（日志里 resume=false），
+// 与「重试要保留 session_id」的约定正好相反。
+//
+// 注意 errMsg 只放**失败原因**，不要拼「将于几点重试」：那是 next_retry_at
+// 的职责，拼进文本就会在任务重新开跑后变成一句过期的假话。
+func (s *Store) ScheduleRetry(ctx context.Context, id string, attempt int, nextAt time.Time, errMsg, sessionID string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE review_task SET status=?, attempt=?, next_retry_at=?, error=?,
-			started_at='', finished_at='', cancel_requested=0
+			session_id=CASE WHEN ?<>'' THEN ? ELSE session_id END,
+			started_at='', finished_at='', cancel_requested=0,
+			ocr_pid=0, ocr_started_at=''
 		WHERE id=?`,
-		string(TaskQueued), attempt, FormatTime(nextAt), errMsg, id)
+		string(TaskQueued), attempt, FormatTime(nextAt), errMsg, sessionID, sessionID, id)
 	return err
 }
 
@@ -773,7 +843,8 @@ func (s *Store) ScheduleRetry(ctx context.Context, id string, attempt int, nextA
 func (s *Store) ResetForManualRetry(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE review_task SET status=?, attempt=0, next_retry_at='', error='',
-			started_at='', finished_at='', cancel_requested=0
+			started_at='', finished_at='', cancel_requested=0,
+			ocr_pid=0, ocr_started_at=''
 		WHERE id=? AND status IN (?,?,?)`,
 		string(TaskQueued), id, string(TaskFailed), string(TaskCanceled), string(TaskCompleted))
 	if err != nil {

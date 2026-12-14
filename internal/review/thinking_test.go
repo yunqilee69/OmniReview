@@ -36,22 +36,47 @@ func TestResolveThinking(t *testing.T) {
 	}
 }
 
-func TestComposeRulesFromRuleLibrary(t *testing.T) {
+func TestComposeRulesFromProject(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	ctx := context.Background()
-
-	st.UpsertRuleSet(ctx, &store.RuleSet{ID: "r1", Name: "java", PathGlob: "**/*.java",
-		Content: "- 禁止拼 SQL", MergeSystemRule: true, Enabled: true})
-	st.UpsertRuleSet(ctx, &store.RuleSet{ID: "r2", Name: "off", PathGlob: "**/*.go",
-		Content: "- 停用的规则", MergeSystemRule: true, Enabled: false})
+	if err := st.UpsertProject(ctx, &store.Project{
+		ID: "p", Name: "p", RepoURL: "u", RepoFullName: "o/r", Enabled: true,
+		DispatchJSON: "[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertProjectRule(ctx, &store.ProjectRule{
+		ProjectID: "p", Name: "java", PathGlob: "**/*.java",
+		Content: "- 禁止拼 SQL", MergeSystemRule: true, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertProjectRule(ctx, &store.ProjectRule{
+		ProjectID: "p", Name: "off", PathGlob: "**/*.go",
+		Content: "- 停用的规则", MergeSystemRule: true, Enabled: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 另一个项目的规则不能混进来
+	if err := st.UpsertProject(ctx, &store.Project{
+		ID: "other", Name: "other", RepoURL: "u2", RepoFullName: "o/r2", Enabled: true,
+		DispatchJSON: "[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertProjectRule(ctx, &store.ProjectRule{
+		ProjectID: "other", Name: "py", PathGlob: "**/*.py",
+		Content: "- 别人的规则", MergeSystemRule: true, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	e := &Engine{Store: st, Log: testLogger()}
-	proj := &store.Project{ID: "p", RuleSetIDs: `["r1","r2","missing"]`}
-	path, cleanup, cerr := e.composeRules(ctx, proj)
+	path, cleanup, cerr := e.composeRules(ctx, &store.Project{ID: "p"})
 	defer cleanup()
 	if cerr != nil {
 		t.Fatal(cerr)
@@ -60,12 +85,11 @@ func TestComposeRulesFromRuleLibrary(t *testing.T) {
 	if !strings.Contains(b, "**/*.java") || !strings.Contains(b, "禁止拼 SQL") {
 		t.Fatalf("合成的 rule.json 缺内容:\n%s", b)
 	}
-	// 停用的、以及引用了但已删除的规则都应被跳过，且不能让任务失败
-	if strings.Contains(b, "停用的规则") {
+	if strings.Contains(b, "停用的规则") || strings.Contains(b, "**/*.go") {
 		t.Fatal("停用的规则不应进入 rule.json")
 	}
-	if strings.Contains(b, "**/*.go") {
-		t.Fatal("停用规则的作用范围也不应出现")
+	if strings.Contains(b, "别人的规则") {
+		t.Fatal("不能把别的项目的规则合成进来")
 	}
 }
 
@@ -76,6 +100,6 @@ func TestComposeRulesEmptyMeansInherit(t *testing.T) {
 	path, cleanup, err := e.composeRules(context.Background(), &store.Project{ID: "p"})
 	defer cleanup()
 	if err != nil || path != "" {
-		t.Fatalf("没选规则库应返回空路径（交给仓库 .opencodereview/rule.json），got=%q err=%v", path, err)
+		t.Fatalf("项目没有启用的规则时应返回空路径（交给仓库 .opencodereview/rule.json），got=%q err=%v", path, err)
 	}
 }

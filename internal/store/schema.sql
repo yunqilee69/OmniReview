@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS llm_profile (
     updated_at  TEXT NOT NULL
 );
 
--- 规则库：全局维护、项目选用。这样「Java 一套规范」能复用到多个项目。
+-- 旧的全局规则库。新安装不再往这里写；已有库在启动时把项目当时选用的条目
+-- 抄进 project_rule 后不再读取。表保留是为了迁移能读到旧数据。
 CREATE TABLE IF NOT EXISTS rule_set (
     id                TEXT PRIMARY KEY,
     name              TEXT NOT NULL,
@@ -26,6 +27,21 @@ CREATE TABLE IF NOT EXISTS rule_set (
     -- Markdown 规则正文，会拼进 <user_task> 的 Review Checklist
     content           TEXT NOT NULL DEFAULT '',
     -- 1=与内置规则叠加（默认）  0=替换内置规则
+    merge_system_rule INTEGER NOT NULL DEFAULT 1,
+    enabled           INTEGER NOT NULL DEFAULT 1,
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+-- 项目自己的规则。一条 = 一个 glob + 一段 Markdown。
+-- 不引用全局库：改一条只影响这个项目，复用靠导入导出的快照。
+CREATE TABLE IF NOT EXISTS project_rule (
+    id                TEXT PRIMARY KEY,
+    project_id        TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    name              TEXT NOT NULL,
+    path_glob         TEXT NOT NULL DEFAULT '',
+    content           TEXT NOT NULL DEFAULT '',
     merge_system_rule INTEGER NOT NULL DEFAULT 1,
     enabled           INTEGER NOT NULL DEFAULT 1,
     note              TEXT NOT NULL DEFAULT '',
@@ -115,6 +131,12 @@ CREATE TABLE IF NOT EXISTS review_task (
     elapsed_ms        INTEGER NOT NULL DEFAULT 0,
     -- 原始 JSON 全文，排障时不用回头找文件
     result_json       TEXT NOT NULL DEFAULT '',
+
+    -- ocr 子进程现场：重启后要靠它把「已经启动但没人 wait」的任务认回来
+    ocr_pid           INTEGER NOT NULL DEFAULT 0,
+    ocr_started_at    TEXT NOT NULL DEFAULT '',
+    -- --output 的落点，确定性路径，便于重启后直接读结果
+    output_path       TEXT NOT NULL DEFAULT '',
 
     created_at        TEXT NOT NULL,
     started_at        TEXT NOT NULL DEFAULT '',

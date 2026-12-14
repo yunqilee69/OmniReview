@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,6 +153,80 @@ func TestResumeKeepsSessionID(t *testing.T) {
 	}
 }
 
+func TestScheduleRetryKeepsSessionID(t *testing.T) {
+	s := newStore(t)
+	seedProject(t, s)
+	ctx := context.Background()
+	s.CreateTask(ctx, &Task{ID: "t1", ProjectID: "prj_1", Kind: KindPRReview, TriggerSource: "api", Status: TaskQueued})
+	if _, err := s.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.FinishTask(ctx, "t1", TaskFinish{Status: TaskFailed, SessionID: "sess-1", Error: "provider @http status=503"})
+
+	// 失败排重试：session 必须跟着走，否则 --resume 没有东西可续
+	if err := s.ScheduleRetry(ctx, "t1", 1, time.Now().Add(2*time.Minute),
+		"provider @http status=503", "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	tk, _ := s.GetTask(ctx, "t1")
+	if tk.Status != TaskQueued || tk.Attempt != 1 || tk.NextRetryAt == "" {
+		t.Fatalf("应回到 queued 并带重试时间，实际 %s attempt=%d next=%q", tk.Status, tk.Attempt, tk.NextRetryAt)
+	}
+	if tk.SessionID != "sess-1" {
+		t.Fatalf("重试必须保留 session，否则每次重试都重烧 token: %q", tk.SessionID)
+	}
+	// 失败原因只放原因本身：拼进「将于几点重试」会在任务重跑后变成过期信息
+	if strings.Contains(tk.Error, "自动重试") || strings.Contains(tk.Error, "将于") {
+		t.Fatalf("error 不应拼重试时刻: %q", tk.Error)
+	}
+
+	// 重试排期时拿不到 session（准备阶段就失败）不应把已有 session 抹掉
+	if err := s.ScheduleRetry(ctx, "t1", 2, time.Now().Add(10*time.Minute), "准备仓库失败", ""); err != nil {
+		t.Fatal(err)
+	}
+	tk, _ = s.GetTask(ctx, "t1")
+	if tk.SessionID != "sess-1" {
+		t.Fatalf("空 session 不该覆盖已有的: %q", tk.SessionID)
+	}
+}
+
+// TestClaimClearsPreviousAttemptState 钉住面板「数据不同步」的那个 bug：
+// 任务被重新取走后，上一轮的 error / ocr 状态 / 退出码不能继续挂在 running 上。
+func TestClaimClearsPreviousAttemptState(t *testing.T) {
+	s := newStore(t)
+	seedProject(t, s)
+	ctx := context.Background()
+	s.CreateTask(ctx, &Task{ID: "t1", ProjectID: "prj_1", Kind: KindPRReview, TriggerSource: "api", Status: TaskQueued})
+	if _, err := s.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.FinishTask(ctx, "t1", TaskFinish{
+		Status: TaskFailed, SessionID: "sess-1", OCRStatus: "failed", ExitCode: 1,
+		Error: "provider @http status=503", Message: "Review failed: 195 of 195 failed",
+	})
+	if err := s.ScheduleRetry(ctx, "t1", 1, time.Now().Add(-time.Second), "provider @http status=503", "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	tk, err := s.ClaimNext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Status != TaskRunning || tk.StartedAt == "" {
+		t.Fatalf("应进入 running 且记开始时间，实际 %s / %q", tk.Status, tk.StartedAt)
+	}
+	if tk.Error != "" || tk.Message != "" || tk.OCRStatus != "" || tk.ExitCode != 0 || tk.FinishedAt != "" {
+		t.Fatalf("上一轮结论必须清掉，否则面板显示「执行中 + 上次失败」: err=%q msg=%q ocr=%q exit=%d fin=%q",
+			tk.Error, tk.Message, tk.OCRStatus, tk.ExitCode, tk.FinishedAt)
+	}
+	if tk.NextRetryAt != "" {
+		t.Fatalf("已到点被取走后不应再显示下次重试时间: %q", tk.NextRetryAt)
+	}
+	if tk.SessionID != "sess-1" {
+		t.Fatalf("新一轮开跑必须带着 session 才能续跑: %q", tk.SessionID)
+	}
+}
+
 func TestRequeueStale(t *testing.T) {
 	s := newStore(t)
 	seedProject(t, s)
@@ -264,3 +339,70 @@ func TestPRStateUpsertAndSummaryCommentID(t *testing.T) {
 }
 
 func nowPlus1h() time.Time { return time.Now().Add(time.Hour) }
+
+// 这一轮连结果都没产出（ocr 找不到、进程被 OOM 杀掉）时，不能把上一轮
+// 可用的 session 抹掉——抹掉之后面板上的「续跑」变灰，只能从零再烧一遍 token。
+func TestFinishTaskKeepsSessionWhenNewOneIsEmpty(t *testing.T) {
+	s := newStore(t)
+	seedProject(t, s)
+	ctx := context.Background()
+	s.CreateTask(ctx, &Task{ID: "t1", ProjectID: "prj_1", Kind: KindPRReview, TriggerSource: "api", Status: TaskQueued})
+	if _, err := s.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishTask(ctx, "t1", TaskFinish{Status: TaskFailed, SessionID: "sess-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第二轮没拿到 session：必须留着旧的
+	if err := s.FinishTask(ctx, "t1", TaskFinish{Status: TaskFailed,
+		Error: `ocr 执行失败: exec: "ocr": executable file not found in $PATH`}); err != nil {
+		t.Fatal(err)
+	}
+	tk, _ := s.GetTask(ctx, "t1")
+	if tk.SessionID != "sess-1" {
+		t.Fatalf("空 session 不该覆盖已有的: %q", tk.SessionID)
+	}
+
+	// 拿到新 session 时要覆盖
+	if err := s.FinishTask(ctx, "t1", TaskFinish{Status: TaskFailed, SessionID: "sess-2"}); err != nil {
+		t.Fatal(err)
+	}
+	tk, _ = s.GetTask(ctx, "t1")
+	if tk.SessionID != "sess-2" {
+		t.Fatalf("新 session 应覆盖旧的: %q", tk.SessionID)
+	}
+}
+
+// 只有一个执行器之后，旧的实例记录全是再也不会回来的 pid。
+// 不清掉的话面板上的实例列表会越堆越长，看起来像「有很多个都在离线」。
+func TestDeleteStaleHeartbeatsKeepsTheLiveOne(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if err := s.UpsertHeartbeat(ctx, "old", "h", 111); err != nil {
+		t.Fatal(err)
+	}
+	// 把它的 last_seen 挪到很久以前
+	if _, err := s.db.Exec(`UPDATE worker_heartbeat SET last_seen=? WHERE id='old'`,
+		FormatTime(time.Now().Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertHeartbeat(ctx, "live", "h", 222); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.DeleteStaleHeartbeats(ctx, FormatTime(time.Now().Add(-10*time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("应只删掉过期的那条，删了 %d 条", n)
+	}
+	hbs, err := s.ListHeartbeats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hbs) != 1 || hbs[0].ID != "live" {
+		t.Fatalf("在线实例不能被删: %+v", hbs)
+	}
+}

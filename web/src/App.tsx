@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Layout, Menu, Typography, Modal, Input, Button, Space, App as AntApp } from 'antd'
 import {
-  ApartmentOutlined, FileSearchOutlined, SettingOutlined, KeyOutlined,
+  ApartmentOutlined, CodeOutlined, SettingOutlined, KeyOutlined,
 } from '@ant-design/icons'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import Projects from './views/Projects'
@@ -62,7 +62,7 @@ export default function App() {
           style={{ flex: 1, minWidth: 0, background: 'transparent', borderBottom: 'none' }}
           items={[
             { key: '/projects', icon: <ApartmentOutlined />, label: <Link to="/projects">项目</Link> },
-            { key: '/logs', icon: <FileSearchOutlined />, label: <Link to="/logs">日志</Link> },
+            { key: '/logs', icon: <CodeOutlined />, label: <Link to="/logs">日志</Link> },
             { key: '/config', icon: <SettingOutlined />, label: <Link to="/config">配置</Link> },
           ]}
         />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   Alert, App as AntApp, Button, Card, Descriptions, Empty, Form, Input, Segmented,
   Select, Space, Spin, Table, Tag, Typography,
@@ -6,9 +6,11 @@ import {
 import { ArrowLeftOutlined, EditOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
-import type { LLMProfile, Project, PullSummary, RuleSet, Task } from '../types'
+import type { LLMProfile, Project, ProjectRule, PullSummary, Task } from '../types'
 import { StatusTag, fmtAgo, fmtDur, fmtTime, rangeText } from '../lib/format'
+import { usePolling } from '../lib/usePolling'
 import ProjectForm from '../components/ProjectForm'
+import ProjectRules from '../components/ProjectRules'
 
 export default function ProjectDetail() {
   const { id = '' } = useParams()
@@ -17,7 +19,7 @@ export default function ProjectDetail() {
 
   const [project, setProject] = useState<Project | null>(null)
   const [llm, setLlm] = useState<LLMProfile[]>([])
-  const [ruleSets, setRuleSets] = useState<RuleSet[]>([])
+  const [rules, setRules] = useState<ProjectRule[]>([])
   const [running, setRunning] = useState<Task[]>([])
   const [history, setHistory] = useState<Task[]>([])
   const [loading, setLoading] = useState(true)
@@ -35,24 +37,31 @@ export default function ProjectDetail() {
   const [background, setBackground] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  const timer = useRef<number | null>(null)
-
-  const loadRunning = useCallback(async () => {
+  const loadLive = useCallback(async () => {
     try {
-      const r = await api.listTasks({ project_id: id, status: 'queued,running', limit: 20 })
-      setRunning(r.items)
+      // 两张表一起刷：只刷「进行中」的话，任务刚跑完就会在历史表里继续显示「执行中」，
+      // 直到用户手动刷新——那正是用户反馈的「页面数据不同步」。
+      const [run, hist] = await Promise.all([
+        api.listTasks({ project_id: id, status: 'queued,running', limit: 20 }),
+        api.listTasks({ project_id: id, limit: 20 }),
+      ])
+      setRunning(run.items)
+      setHistory(hist.items)
     } catch { /* 瞬时错误忽略，下个周期会再拉 */ }
   }, [id])
+
+  // 项目页常驻 5s 轮询（原来轮询，这里换成公共 hook 并把历史表一起带上）
+  usePolling(loadLive, 5000)
 
   const loadAll = useCallback(async () => {
     setLoading(true)
     try {
-      const [p, profiles, sets, run, hist] = await Promise.all([
-        api.getProject(id), api.listLLM(), api.listRuleSets(),
+      const [p, profiles, projectRules, run, hist] = await Promise.all([
+        api.getProject(id), api.listLLM(), api.listProjectRules(id),
         api.listTasks({ project_id: id, status: 'queued,running', limit: 20 }),
         api.listTasks({ project_id: id, limit: 20 }),
       ])
-      setProject(p); setLlm(profiles); setRuleSets(sets)
+      setProject(p); setLlm(profiles); setRules(projectRules)
       setRunning(run.items); setHistory(hist.items)
     } catch (e) {
       message.error((e as Error).message)
@@ -62,14 +71,6 @@ export default function ProjectDetail() {
   }, [id, message])
 
   useEffect(() => { loadAll() }, [loadAll])
-
-  // 正在审查的区域每 5 秒刷新：这两类状态变化快
-  useEffect(() => {
-    timer.current = window.setInterval(() => {
-      if (document.visibilityState === 'visible') loadRunning()
-    }, 5000)
-    return () => { if (timer.current) window.clearInterval(timer.current) }
-  }, [loadRunning])
 
   // 分支 / MR 列表按需加载
   useEffect(() => {
@@ -123,7 +124,7 @@ export default function ProjectDetail() {
       content: '已得结果会保留，之后可以续跑（不会重新烧 token）。',
       okText: '中断', okButtonProps: { danger: true }, cancelText: '取消',
       onOk: async () => {
-        try { await api.cancelTask(t.id); message.success('已置中断标记，worker 将在数秒内终止子进程'); loadRunning() }
+        try { await api.cancelTask(t.id); message.success('已置中断标记，worker 将在数秒内终止子进程'); loadLive() }
         catch (e) { message.error((e as Error).message) }
       },
     })
@@ -133,9 +134,7 @@ export default function ProjectDetail() {
   if (!project) return <Empty description="项目不存在" />
 
   const llmName = llm.find((x) => x.id === project.llm_profile_id)?.name ?? '未配置模型'
-  let ruleIds: string[] = []
-  try { ruleIds = JSON.parse(project.rule_set_ids || '[]') } catch { /* ignore */ }
-  const ruleNames = ruleIds.map((i) => ruleSets.find((r) => r.id === i)?.name ?? i)
+  const enabledRules = rules.filter((r) => r.enabled)
 
   const runningCols = [
     { title: '任务', dataIndex: 'id', render: (v: string) => <code style={{ fontSize: 12 }}>{v}</code> },
@@ -178,8 +177,10 @@ export default function ProjectDetail() {
           <Descriptions.Item label="默认分支">{project.default_branch}</Descriptions.Item>
           <Descriptions.Item label="模型">{llmName}</Descriptions.Item>
           <Descriptions.Item label="思考强度">{project.thinking || '跟随模型默认'}</Descriptions.Item>
-          <Descriptions.Item label="规则库">
-            {ruleNames.length ? <Tag color="blue">{ruleNames.join(' / ')}</Tag> : '仅内置 + 仓库 rule.json'}
+          <Descriptions.Item label="审查规则">
+            {enabledRules.length
+              ? <Tag color="blue">{enabledRules.map((r) => r.name).join(' / ')}</Tag>
+              : '仅内置 + 仓库 rule.json'}
           </Descriptions.Item>
           <Descriptions.Item label="门禁">
             评论 ≥{project.report_severity} · 通知 ≥{project.notify_severity}
@@ -189,6 +190,8 @@ export default function ProjectDetail() {
           </Descriptions.Item>
         </Descriptions>
       </Card>
+
+      <ProjectRules projectId={id} rules={rules} onChanged={loadAll} />
 
       <Card
         title="发起审查"

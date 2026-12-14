@@ -5,22 +5,16 @@ import {
 } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api, tokenStore } from '../api'
-import type { LLMProfile, RuleSet, Settings, ThinkingOption } from '../types'
+import type { LLMProfile, Settings, ThinkingOption } from '../types'
 import LLMForm from '../components/LLMForm'
-import RuleSetForm from '../components/RuleSetForm'
-import BuiltinRulesModal from '../components/BuiltinRulesModal'
 
 export default function Config() {
-  const { message } = AntApp.useApp()
+  const { message, modal } = AntApp.useApp()
   const [llm, setLlm] = useState<LLMProfile[]>([])
-  const [ruleSets, setRuleSets] = useState<RuleSet[]>([])
   const [settings, setSettings] = useState<Settings | null>(null)
   const [loading, setLoading] = useState(true)
 
   const [llmEditing, setLlmEditing] = useState<LLMProfile | null | undefined>(undefined)
-  const [ruleEditing, setRuleEditing] = useState<RuleSet | null | undefined>(undefined)
-  const [preset, setPreset] = useState<{ name: string; path_glob: string; content: string } | undefined>()
-  const [builtinOpen, setBuiltinOpen] = useState(false)
 
   const [form] = Form.useForm()
   const [defForm] = Form.useForm()
@@ -29,8 +23,8 @@ export default function Config() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [a, b, c] = await Promise.all([api.listLLM(), api.listRuleSets(), api.getSettings()])
-      setLlm(a); setRuleSets(b); setSettings(c)
+      const [a, c] = await Promise.all([api.listLLM(), api.getSettings()])
+      setLlm(a); setSettings(c)
       form.setFieldsValue({
         public_base_url: c.public_base_url,
         github_api_base: c.github_api_base,
@@ -49,6 +43,25 @@ export default function Config() {
   }, [message, form, defForm])
 
   useEffect(() => { load() }, [load])
+
+  // 删除前必须问一句：模型配置里存着令牌，删掉不可恢复，
+  // 而且还有项目在用时后端会直接拒绝（409），所以理由写在弹窗里。
+  const removeLLM = (p: LLMProfile) => {
+    modal.confirm({
+      title: `删除模型「${p.name}」？`,
+      content: '删除后不可恢复，令牌也会一并消失。若还有项目在用这份配置，需要先在项目里换掉。',
+      okText: '确认删除', okButtonProps: { danger: true }, cancelText: '取消',
+      onOk: async () => {
+        try {
+          await api.deleteLLM(p.id)
+          message.success('已删除')
+          load()
+        } catch (e) {
+          message.error((e as Error).message)
+        }
+      },
+    })
+  }
 
   const thinkingLabels = (p: LLMProfile) => {
     try { return (JSON.parse(p.thinking_options || '[]') as ThinkingOption[]).map((o) => o.label) }
@@ -101,7 +114,7 @@ export default function Config() {
       <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
         <Space align="baseline">
           <Typography.Title level={4} style={{ margin: 0 }}>配置</Typography.Title>
-          <Typography.Text type="secondary">模型、规则库、Webhook 统一在这里维护，项目只做选择</Typography.Text>
+          <Typography.Text type="secondary">模型、Webhook 在这里维护；审查规则在各项目详情里维护</Typography.Text>
         </Space>
         <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
       </Space>
@@ -139,62 +152,11 @@ export default function Config() {
                 p.has_token ? <Tag color="green">已配置</Tag> : <Tag>未配置</Tag>,
             },
             {
-              title: '', width: 80, align: 'right' as const,
+              title: '', width: 140, align: 'right' as const,
               render: (_: unknown, p: LLMProfile) => (
-                <Button size="small" type="link" onClick={() => setLlmEditing(p)}>编辑</Button>
-              ),
-            },
-          ]}
-        />
-      </Card>
-
-      {/* ---------- 规则库 ---------- */}
-      <Card
-        title="规则库"
-        extra={
-          <Space>
-            <Button size="small" onClick={() => setBuiltinOpen(true)}>查看内置默认规则</Button>
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => { setPreset(undefined); setRuleEditing(null) }}>
-              新增规则
-            </Button>
-          </Space>
-        }
-        style={{ marginBottom: 16 }}
-      >
-        <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-          ocr 内置 60+ 种文件类型规则，<b>按文件路径自动生效，不需要配</b>
-          （<code>*.java</code> 走 Java 规则、<code>*.py</code> 走 Python 规则）。
-          这里维护的是<b>你们自己的规范</b>：一条规则 = 一个覆盖范围 + 一段条目，可被多个项目复用。
-        </Typography.Paragraph>
-        <Table
-          rowKey="id" size="small" pagination={false} dataSource={ruleSets}
-          locale={{ emptyText: '规则库还是空的' }}
-          columns={[
-            { title: '名称', dataIndex: 'name' },
-            { title: '作用范围', dataIndex: 'path_glob', render: (v: string) => <code style={{ fontSize: 12 }}>{v}</code> },
-            {
-              title: '与内置规则', width: 120,
-              render: (_: unknown, r: RuleSet) =>
-                r.merge_system_rule ? <Tag color="green">叠加</Tag> : <Tag color="red">替换内置</Tag>,
-            },
-            {
-              title: '状态', width: 90,
-              render: (_: unknown, r: RuleSet) => (r.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
-            },
-            {
-              title: '', width: 110, align: 'right' as const,
-              render: (_: unknown, r: RuleSet) => (
                 <Space size={0}>
-                  <Button size="small" type="link" onClick={() => { setPreset(undefined); setRuleEditing(r) }}>编辑</Button>
-                  <Button
-                    size="small" type="link" danger
-                    onClick={async () => {
-                      try { await api.deleteRuleSet(r.id); message.success('已删除'); load() }
-                      catch (e) { message.error((e as Error).message) }
-                    }}
-                  >
-                    删除
-                  </Button>
+                  <Button size="small" type="link" onClick={() => setLlmEditing(p)}>编辑</Button>
+                  <Button size="small" type="link" danger onClick={() => removeLLM(p)}>删除</Button>
                 </Space>
               ),
             },
@@ -291,28 +253,11 @@ export default function Config() {
           </Button>
         </Space.Compact>
         <Divider />
-        <Typography.Text type="secondary">已登记项目见「项目」页；规则库 {ruleSets.length} 条、模型 {llm.length} 份。</Typography.Text>
+        <Typography.Text type="secondary">已登记项目见「项目」页；模型 {llm.length} 份。</Typography.Text>
       </Card>
 
       {llmEditing !== undefined && (
         <LLMForm profile={llmEditing} onClose={() => setLlmEditing(undefined)} onSaved={() => { setLlmEditing(undefined); load() }} />
-      )}
-      {ruleEditing !== undefined && (
-        <RuleSetForm
-          ruleSet={ruleEditing} preset={preset}
-          onClose={() => { setRuleEditing(undefined); setPreset(undefined) }}
-          onSaved={() => { setRuleEditing(undefined); setPreset(undefined); load() }}
-        />
-      )}
-      {builtinOpen && (
-        <BuiltinRulesModal
-          onClose={() => setBuiltinOpen(false)}
-          onUseAsBase={(r) => {
-            setBuiltinOpen(false)
-            setPreset({ name: `自定义 · ${r.pattern}`, path_glob: r.pattern, content: r.content })
-            setRuleEditing(null)
-          }}
-        />
       )}
     </>
   )

@@ -57,3 +57,20 @@ export function rangeText(t: Task) {
 }
 
 export const kindText = (t: Task) => (t.kind === 'pr_review' ? 'MR 审查' : '分支/提交')
+
+/**
+ * 「第几次尝试」的措辞必须跟状态走。
+ *
+ * 数据里只有 attempt（**已安排**的重试次数，失败时 +1、开跑前就被写进去），
+ * 把它直接渲染成「已自动重试 N 次」会当场说错话：第一次失败后 attempt=1，
+ * 但那一刻重试还没发生。所以按状态分开说：
+ *   running → 正在跑第 attempt+1 轮
+ *   queued + next_retry_at → 在等第 attempt+1 轮
+ *   终态 → 一共跑了 attempt+1 轮
+ */
+export function attemptText(t: Task): string {
+  if (t.status === 'running') return t.attempt > 0 ? `第 ${t.attempt + 1} 次尝试` : ''
+  if (t.status === 'queued' && t.next_retry_at) return `等待第 ${t.attempt + 1} 次尝试`
+  if (t.attempt > 0) return `共尝试 ${t.attempt + 1} 次`
+  return ''
+}

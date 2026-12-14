@@ -60,17 +60,19 @@ func (s *Server) Router() http.Handler {
 		r.Get("/projects/{id}/branches", s.handleProjectBranches)
 		r.Get("/projects/{id}/pulls", s.handleProjectPulls)
 		r.Post("/projects/{id}/rules/check", s.handleCheckRules)
+		r.Get("/projects/{id}/rules", s.handleListProjectRules)
+		r.Post("/projects/{id}/rules", s.handleUpsertProjectRule)
+		r.Delete("/projects/{id}/rules/{ruleID}", s.handleDeleteProjectRule)
+		r.Post("/projects/{id}/rules/export", s.handleExportProjectRules)
+		r.Post("/projects/{id}/rules/import", s.handleImportProjectRules)
 		r.Post("/projects", s.handleUpsertProject)
 		r.Get("/projects/{id}", s.handleGetProject)
 		r.Delete("/projects/{id}", s.handleDeleteProject)
 
 		r.Get("/llm-profiles", s.handleListLLM)
 		r.Post("/llm-profiles", s.handleUpsertLLM)
+		r.Delete("/llm-profiles/{id}", s.handleDeleteLLM)
 
-		// 规则库：全局维护，项目选用
-		r.Get("/rule-sets", s.handleListRuleSets)
-		r.Post("/rule-sets", s.handleUpsertRuleSet)
-		r.Delete("/rule-sets/{id}", s.handleDeleteRuleSet)
 		r.Get("/rules/builtin", s.handleListBuiltinRules)
 		r.Get("/projects/{id}/rules/preview", s.handlePreviewRules)
 
@@ -395,6 +397,21 @@ func (s *Server) handleListLLM(w http.ResponseWriter, r *http.Request) {
 		ps = []store.LLMProfile{}
 	}
 	writeJSON(w, http.StatusOK, ps)
+}
+
+func (s *Server) handleDeleteLLM(w http.ResponseWriter, r *http.Request) {
+	err := s.Store.DeleteLLMProfile(r.Context(), chi.URLParam(r, "id"))
+	switch {
+	case errors.Is(err, store.ErrInUse):
+		// 409 而不是 500：这是「先换掉引用」的可操作状态，不是服务端故障
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "模型配置不存在")
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	}
 }
 
 // ---------- tasks ----------

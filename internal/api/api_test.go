@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/yunqilee69/omnireview/internal/config"
@@ -265,5 +266,45 @@ func TestSplitRepoURL(t *testing.T) {
 		if err != nil || o != c.owner || r != c.repo {
 			t.Fatalf("%q → (%q,%q,%v), want (%q,%q)", c.in, o, r, err, c.owner, c.repo)
 		}
+	}
+}
+
+// 模型配置被项目引用时不能删：删了那些项目下次审查就「加载模型配置失败」，
+// 而用户在点删除的当下看不出这个后果。
+func TestDeleteLLMProfileRefusedWhileProjectUsesIt(t *testing.T) {
+	s, st := newServer(t)
+	ctx := t.Context()
+	if err := st.UpsertLLMProfile(ctx, &store.LLMProfile{
+		ID: "llm_1", Name: "m1", BaseURL: "http://127.0.0.1:1/v1", Model: "m", Protocol: "openai",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertProject(ctx, &store.Project{
+		ID: "prj_1", Name: "p", RepoFullName: "o/r", RepoURL: "u", DefaultBranch: "main",
+		Enabled: true, Effort: "medium", Concurrency: 2, TimeoutMin: 15,
+		ReportSeverity: "high", NotifySeverity: "high", DispatchJSON: "[]",
+		MaxFixRounds: 2, LLMProfileID: "llm_1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := do(t, s.Router(), "DELETE", "/api/llm-profiles/llm_1", nil, nil)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("被引用时应 409，实际 %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "项目") {
+		t.Fatalf("错误信息要说清是谁在用: %s", rr.Body.String())
+	}
+	if _, err := st.GetLLMProfile(ctx, "llm_1"); err != nil {
+		t.Fatalf("拒绝删除后配置必须还在: %v", err)
+	}
+
+	// 解除引用后即可删除
+	seedProject(t, st) // 覆盖成 prj_1，但 llm_profile_id 为空
+	if rr := do(t, s.Router(), "DELETE", "/api/llm-profiles/llm_1", nil, nil); rr.Code != http.StatusOK {
+		t.Fatalf("解除引用后应删除成功，实际 %d: %s", rr.Code, rr.Body.String())
+	}
+	if _, err := st.GetLLMProfile(ctx, "llm_1"); err == nil {
+		t.Fatal("删除后不应还能查到")
 	}
 }

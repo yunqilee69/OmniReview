@@ -11,9 +11,10 @@ import (
 	"github.com/yunqilee69/omnireview/internal/store"
 )
 
-// composeRules 把项目「选用的规则库条目」合成一份 rule.json，落成临时文件。
+// composeRules 把这个项目自己的规则合成一份 rule.json，落成临时文件。
 //
-// 规则库是全局的、项目只做选择，所以同一套「Java 团队规范」可以被多个项目复用。
+// 规则归项目所有，不读全局库。跨项目复用靠导入导出的快照，
+// 改一条不会悄悄改到别的项目。
 //
 // 返回空路径表示「不传 --rule」，此时 ocr 会自己去仓库里找
 // <repo>/.opencodereview/rule.json 与 ~/.opencodereview/rule.json。
@@ -22,21 +23,13 @@ import (
 func (e *Engine) composeRules(ctx context.Context, proj *store.Project) (string, func(), error) {
 	noop := func() {}
 
-	var ids []string
-	if raw := strings.TrimSpace(proj.RuleSetIDs); raw != "" && raw != "[]" {
-		if err := json.Unmarshal([]byte(raw), &ids); err != nil {
-			return "", noop, fmt.Errorf("项目选用的规则库格式错误：%w", err)
-		}
+	rules, err := e.Store.ListProjectRules(ctx, proj.ID)
+	if err != nil {
+		return "", noop, fmt.Errorf("读取项目规则失败：%w", err)
 	}
 
 	var entries []ocr.RuleEntry
-	for _, id := range ids {
-		rs, err := e.Store.GetRuleSet(ctx, id)
-		if err != nil {
-			// 规则库被删了但项目还引用着：跳过而不是让整个任务失败
-			e.Log.Warn("项目引用的规则库不存在，已跳过", "project", proj.ID, "rule_set", id)
-			continue
-		}
+	for _, rs := range rules {
 		if !rs.Enabled {
 			continue
 		}
@@ -65,14 +58,6 @@ func (e *Engine) composeRules(ctx context.Context, proj *store.Project) (string,
 	if len(entries) == 0 {
 		return proj.RulePath, noop, nil
 	}
-
-	merged := true
-	for _, en := range entries {
-		if !en.MergesSystem() {
-			merged = false
-		}
-	}
-	_ = merged
 
 	out := ocr.RuleFile{Rules: entries}
 	b, err := json.MarshalIndent(out, "", "  ")

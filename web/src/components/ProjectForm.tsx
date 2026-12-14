@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Alert, App as AntApp, Checkbox, Collapse, Divider, Form, Input, InputNumber,
-  Modal, Select, Space, Switch, Typography,
+  Alert, App as AntApp, Collapse, Divider, Form, Input, InputNumber,
+  Modal, Select, Switch, Typography,
 } from 'antd'
 import { api } from '../api'
-import type { LLMProfile, Project, RuleSet, ThinkingOption } from '../types'
+import type { LLMProfile, Project, ThinkingOption } from '../types'
 
 interface Props {
   project: Project | null
@@ -16,20 +16,14 @@ export default function ProjectForm({ project, onClose, onSaved }: Props) {
   const { message } = AntApp.useApp()
   const [form] = Form.useForm()
   const [llm, setLlm] = useState<LLMProfile[]>([])
-  const [ruleSets, setRuleSets] = useState<RuleSet[]>([])
   const [saving, setSaving] = useState(false)
   const [llmId, setLlmId] = useState(project?.llm_profile_id ?? '')
 
   useEffect(() => {
-    Promise.all([api.listLLM(), api.listRuleSets()])
-      .then(([a, b]) => { setLlm(a); setRuleSets(b) })
+    api.listLLM()
+      .then(setLlm)
       .catch((e) => message.error((e as Error).message))
   }, [message])
-
-  // 已选规则库
-  const initialRuleIds = useMemo(() => {
-    try { return JSON.parse(project?.rule_set_ids || '[]') as string[] } catch { return [] }
-  }, [project])
 
   // 思考强度档位随模型级联：只列出该模型支持的档位
   const thinkingLabels = useMemo(() => {
@@ -52,7 +46,6 @@ export default function ProjectForm({ project, onClose, onSaved }: Props) {
         access_token: v.access_token ?? '',
         llm_profile_id: v.llm_profile_id ?? '',
         thinking: v.thinking ?? '',
-        rule_set_ids: JSON.stringify(v.rule_set_ids ?? []),
         effort: v.effort,
         concurrency: v.concurrency,
         timeout_min: v.timeout_min,
@@ -89,7 +82,7 @@ export default function ProjectForm({ project, onClose, onSaved }: Props) {
       destroyOnClose
     >
       <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-        名称和 Git 地址必填；模型、规则库从「配置」页里选，不用在这里重复写。
+        名称和 Git 地址必填；模型从「配置」页里选。审查规则在项目详情里维护。
       </Typography.Paragraph>
 
       <Form
@@ -97,7 +90,6 @@ export default function ProjectForm({ project, onClose, onSaved }: Props) {
         layout="vertical"
         initialValues={{
           ...project,
-          rule_set_ids: initialRuleIds,
           max_attempts: project?.max_attempts ?? 3,
           effort: project?.effort ?? 'medium',
           concurrency: project?.concurrency ?? 2,
@@ -156,33 +148,6 @@ export default function ProjectForm({ project, onClose, onSaved }: Props) {
             />
           </Form.Item>
         </div>
-
-        <Form.Item
-          name="rule_set_ids" label="规则库"
-          extra="内置的语言规则（Java / Python / Go…）按文件类型永远自动生效，不需要在这里选。留空则沿用仓库自带的 .opencodereview/rule.json"
-        >
-          <Checkbox.Group style={{ width: '100%' }}>
-            <Space direction="vertical" style={{ width: '100%' }}>
-              {ruleSets.length === 0 && (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  规则库是空的，先去「配置」页添加
-                </Typography.Text>
-              )}
-              {ruleSets.map((r) => (
-                <Checkbox key={r.id} value={r.id} disabled={!r.enabled}>
-                  <Space size={6}>
-                    <span>{r.name}</span>
-                    <Typography.Text type="secondary" style={{ fontSize: 12, fontFamily: 'monospace' }}>
-                      {r.path_glob}
-                    </Typography.Text>
-                    {!r.merge_system_rule && <Typography.Text type="danger" style={{ fontSize: 12 }}>替换内置</Typography.Text>}
-                    {!r.enabled && <Typography.Text type="secondary" style={{ fontSize: 12 }}>已停用</Typography.Text>}
-                  </Space>
-                </Checkbox>
-              ))}
-            </Space>
-          </Checkbox.Group>
-        </Form.Item>
 
         <div style={{ display: 'flex', gap: 16 }}>
           <Form.Item name="effort" label="Effort（审查投入）" style={{ flex: 1 }}>
@@ -244,7 +209,7 @@ export default function ProjectForm({ project, onClose, onSaved }: Props) {
                 />
                 <Form.Item
                   name="rules_json" label="手工规则 JSON（兼容用，一般不需要）"
-                  extra="优先用上面的「规则库」选择"
+                  extra="一般不需要。项目规则在详情页按条目维护"
                 >
                   <Input.TextArea rows={3} />
                 </Form.Item>

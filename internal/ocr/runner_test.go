@@ -1,7 +1,11 @@
 package ocr
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -83,4 +87,59 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// 这组用例盯的是「serve 重启不能打断正在跑的 ocr」这个前提。
+//
+// 原来的实现有两个硬伤，任意一个都能让子进程跟着父进程一起废掉：
+//   - stdout/stderr 指向 bytes.Buffer，os/exec 会用管道 + 拷贝 goroutine，
+//     父进程一死读端消失，管道写满 64KB 子进程就卡死或死在 EPIPE 上
+//   - 结果路径是随机临时名且 defer 删除，重启后没人知道结果写在哪
+func TestRunWritesResultToGivenPathAndReportsPID(t *testing.T) {
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "out.json")
+
+	// 假 ocr：按 --output 写一份能解析的结果，同时往 stdout/stderr 各写一行。
+	script := filepath.Join(dir, "fake-ocr.sh")
+	body := `#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output" ]; then out="$2"; shift 2; continue; fi
+  shift
+done
+echo "progress line"
+echo "warn line" >&2
+printf '{"status":"complete","session_id":"sess-42","summary":{"files_reviewed":1}}' > "$out"
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPID int
+	r := &Runner{Bin: script}
+	out, err := r.Run(context.Background(), Spec{
+		RepoDir: dir, Mode: ModeWorkspace, OutputPath: outPath,
+		OnStart: func(pid int) { gotPID = pid },
+	})
+	if err != nil {
+		t.Fatalf("执行失败: %v", err)
+	}
+	if gotPID <= 0 {
+		t.Fatalf("必须在 Wait 之前回调 pid，否则重启后无从认领: %d", gotPID)
+	}
+	if out.Result == nil || out.Result.SessionID != "sess-42" {
+		t.Fatalf("应从指定路径读到结果: %+v", out.Result)
+	}
+	if !strings.Contains(out.Stderr, "warn line") {
+		t.Fatalf("stderr 应落文件并读回: %q", out.Stderr)
+	}
+	// 结果文件必须由调用方给路径、执行完还在（不再 defer 删掉）
+	if _, statErr := os.Stat(outPath); statErr != nil {
+		t.Fatalf("结果文件应留在指定路径: %v", statErr)
+	}
+	stdoutFile := outPath + ".stdout"
+	b, rerr := os.ReadFile(stdoutFile)
+	if rerr != nil || !strings.Contains(string(b), "progress line") {
+		t.Fatalf("stdout 应写到文件而不是管道: %v %q", rerr, string(b))
+	}
 }

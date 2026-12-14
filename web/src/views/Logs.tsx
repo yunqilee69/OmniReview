@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Project, Task } from '../types'
 import { StatusTag, dayEnd, dayStart, fmtAgo, fmtDur, fmtTime, kindText, rangeText } from '../lib/format'
+import { usePolling } from '../lib/usePolling'
 
 const PAGE = 50
 
@@ -29,8 +30,8 @@ export default function Logs() {
     api.listProjects().then(setProjects).catch((e) => message.error((e as Error).message))
   }, [message])
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true)
     try {
       const r = await api.listTasks({
         project_id: projectId,
@@ -43,13 +44,19 @@ export default function Logs() {
       })
       setItems(r.items); setTotal(r.total)
     } catch (e) {
-      message.error((e as Error).message)
+      // 轮询的失败不该糊用户一脸：下个周期会再拉，手动刷新时再报错
+      if (!silent) message.error((e as Error).message)
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [projectId, status, kind, range, page, message])
 
   useEffect(() => { load() }, [load])
+
+  // 当前页上有排队/执行中的任务就自动刷新：否则用户看到的永远是打开那一刻的快照，
+  // 任务早跑完了页面还写着「排队中」，看起来像 worker 卡住。
+  const active = items.some((t) => t.status === 'running' || t.status === 'queued')
+  usePolling(() => load(true), 5000, active)
 
   const reset = () => {
     setProjectId(undefined); setStatus(undefined); setKind(undefined)
@@ -130,7 +137,7 @@ export default function Logs() {
           <div style={{ paddingTop: 20 }}>
             <Space>
               <Button onClick={reset}>重置</Button>
-              <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
+              <Button icon={<ReloadOutlined />} onClick={() => load()}>刷新</Button>
             </Space>
           </div>
         </Space>

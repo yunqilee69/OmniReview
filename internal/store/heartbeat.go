@@ -3,10 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
-	"time"
 )
 
-// Heartbeat 是一个 worker 实例的存活记录。
+// Heartbeat 是一个执行器实例的存活记录（现在只有 serve 自己）。
 type Heartbeat struct {
 	ID        string `json:"id"`
 	Host      string `json:"host"`
@@ -15,7 +14,7 @@ type Heartbeat struct {
 	LastSeen  string `json:"last_seen"`
 }
 
-// UpsertHeartbeat 由 worker 周期调用。
+// UpsertHeartbeat 由执行器周期调用，用来证明「执行循环还活着」。
 func (s *Store) UpsertHeartbeat(ctx context.Context, id, host string, pid int) error {
 	now := Now()
 	_, err := s.db.ExecContext(ctx, `
@@ -84,16 +83,13 @@ func (s *Store) QueueSnapshot(ctx context.Context) (QueueSnapshot, error) {
 	return q, nil
 }
 
-// RequeueOrphanedRunning 把「worker 已经不在、任务却还挂着 running」的任务放回队列。
+// DeleteStaleHeartbeats 清掉早已过期的实例记录。
 //
-// 为什么必须做：worker 被 SIGKILL（OOM、docker kill、kill -9）时没有机会收尾，
-// 任务会永远停在 running。只靠固定时长的 stale 判定（默认 2h）意味着
-// 用户要盯着一个永远“执行中”的任务等两小时——这正是「卡住」。
-func (s *Store) RequeueOrphanedRunning(ctx context.Context, olderThan time.Time, msg string) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE review_task SET status=?, started_at='', next_retry_at='', error=?
-		WHERE status=? AND (started_at='' OR started_at<?)`,
-		string(TaskQueued), msg, string(TaskRunning), FormatTime(olderThan))
+// 执行器现在只有 serve 自己一个，重启就会留下一条新的、旧的永远是死的。
+// 不清理的话面板上的「实例列表」会越堆越长，全是再也不会回来的 pid。
+func (s *Store) DeleteStaleHeartbeats(ctx context.Context, olderThan string) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM worker_heartbeat WHERE last_seen < ?`, olderThan)
 	if err != nil {
 		return 0, err
 	}

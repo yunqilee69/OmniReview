@@ -49,14 +49,28 @@ export interface LLMProfile {
   has_token: boolean
 }
 
-export interface RuleSet {
+export interface ProjectRule {
   id: string
+  project_id: string
   name: string
   path_glob: string
   content: string
   merge_system_rule: boolean
   enabled: boolean
   note: string
+}
+
+export interface RulePackEntry {
+  name: string
+  path_glob: string
+  content: string
+  merge_system_rule: boolean
+  enabled: boolean
+  note: string
+}
+
+export interface RulePack {
+  rules: RulePackEntry[]
 }
 
 export interface Task {
@@ -78,6 +92,10 @@ export interface Task {
   next_retry_at: string
   session_id: string
   ocr_status: string
+  // ocr 子进程现场：执行中能看到真实 pid，重启后靠它把任务认回来
+  ocr_pid: number
+  ocr_started_at: string
+  output_path: string
   exit_code: number
   error: string
   message: string
@@ -170,6 +188,7 @@ export interface SystemStatus {
   time: string
   hint: string
   offline_after_seconds: number
-  worker: { online: boolean; online_count: number; instances: WorkerInstance[] }
+  // 审查执行器现在跑在 serve 进程内，心跳断了就是执行循环停了
+  executor: { online: boolean; online_count: number; instances: WorkerInstance[]; concurrency: number }
   queue: { queued: number; waiting_retry: number; running: number; next_wake_at: string }
 }

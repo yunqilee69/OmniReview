@@ -1,14 +1,13 @@
 package ocr
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -55,6 +54,14 @@ type Spec struct {
 	// Background 是需求/业务背景，作为额外的审查依据传给模型。
 	// 比让模型自己从 diff 猜「这个改动想干什么」准得多。
 	Background string
+
+	// OutputPath 是 --output 的落点，由调用方指定且必须确定性。
+	// 留空才退回临时文件：serve 重启后要靠这个路径把「已经跑完但没人收」的结果读回来，
+	// 随机文件名等于把现场弄丢。
+	OutputPath string
+	// OnStart 在子进程起来、还没 Wait 时回调，用来把 pid 落库。
+	// 必须在 Wait 之前写：进程随后就崩了，至少还看得出「启动过」。
+	OnStart func(pid int)
 }
 
 // Runner 执行 ocr 二进制。
@@ -134,13 +141,21 @@ func (r *Runner) Run(ctx context.Context, s Spec) (*Outcome, error) {
 	if r.Bin == "" {
 		return nil, errors.New("未配置 ocr 可执行文件路径")
 	}
-	outPath := tempOutputPath()
-	defer os.Remove(outPath)
+	outPath := s.OutputPath
+	if outPath == "" {
+		// 只有手工调试会走到这里：生产路径必须由调用方给定。
+		outPath = tempOutputPath()
+		defer os.Remove(outPath)
+	}
 
 	args := BuildArgs(s, outPath)
 	cmd := exec.CommandContext(ctx, r.Bin, args...)
 	cmd.Dir = s.RepoDir
 	cmd.Env = r.env()
+
+	// 独立进程组：终端 Ctrl-C、容器给整个进程组发 SIGTERM 时不能连带打死 ocr。
+	// 「面板重启、子进程继续跑」这条前提就靠它成立。
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	// 中断语义的关键：Go 的 exec.CommandContext 默认用 SIGKILL 杀子进程，
 	// 而我们恰恰需要 ocr 走它自己的收尾流程——把已得结果落盘、把 session 写进
@@ -155,19 +170,45 @@ func (r *Runner) Run(ctx context.Context, s Spec) (*Outcome, error) {
 	}
 	cmd.WaitDelay = 15 * time.Second
 
-	var stderr cappedBuffer
-	stderr.limit = maxStderr
-	cmd.Stderr = &stderr
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	// 目录得自己建：调用方给的是 data/ocr-out/<task>.json 这种路径，
+	// 首次运行时目录并不存在，不建就直接 os.Create 失败。
+	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
+		if merr := os.MkdirAll(dir, 0o755); merr != nil {
+			return nil, merr
+		}
+	}
+
+	// stdout/stderr 必须落文件，不能是 bytes.Buffer / 自定义 writer：
+	// 非 *os.File 的 writer 会让 os/exec 建一对 OS 管道并起拷贝 goroutine，
+	// 父进程一退出读端就没了——管道缓冲（64KB）一满，子进程就卡死或死在 EPIPE 上。
+	// 这正是「重启面板不能打断正在跑的审查」要挡掉的第一件事。
+	stdoutPath, stderrPath := outPath+".stdout", outPath+".stderr"
+	stdoutF, ferr := os.Create(stdoutPath)
+	if ferr != nil {
+		return nil, ferr
+	}
+	defer stdoutF.Close()
+	stderrF, ferr := os.Create(stderrPath)
+	if ferr != nil {
+		return nil, ferr
+	}
+	defer stderrF.Close()
+	cmd.Stdout = stdoutF
+	cmd.Stderr = stderrF
 
 	start := time.Now()
-	runErr := cmd.Run()
+	if serr := cmd.Start(); serr != nil {
+		return nil, serr
+	}
+	if s.OnStart != nil {
+		s.OnStart(cmd.Process.Pid)
+	}
+	runErr := cmd.Wait()
 	dur := time.Since(start)
 
 	out := &Outcome{
 		Duration: dur,
-		Stderr:   stderr.String(),
+		Stderr:   readCapped(stderrPath, maxStderr),
 		Canceled: ctx.Err() != nil,
 	}
 	if cmd.ProcessState != nil {
@@ -238,31 +279,17 @@ func envOr(k, def string) string {
 	return def
 }
 
-// cappedBuffer 是只保留前 limit 字节的线程安全 writer。
-type cappedBuffer struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	limit int
-}
-
-func (c *cappedBuffer) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.limit <= 0 || c.buf.Len() < c.limit {
-		remain := c.limit - c.buf.Len()
-		if c.limit <= 0 || len(p) <= remain {
-			c.buf.Write(p)
-		} else {
-			c.buf.Write(p[:remain])
-		}
+// readCapped 只读前 max 字节：stderr 里噪声极多，
+// 全量塞进数据库没有排障价值，只会把库撑大。
+func readCapped(path string, max int) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
 	}
-	return len(p), nil
-}
-
-func (c *cappedBuffer) String() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.buf.String()
+	if len(b) > max {
+		b = b[:max]
+	}
+	return string(b)
 }
 
 func clip(s string, n int) string {

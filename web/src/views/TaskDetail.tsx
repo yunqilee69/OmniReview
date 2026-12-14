@@ -5,12 +5,12 @@ import {
 } from 'antd'
 import {
   ArrowLeftOutlined, CopyOutlined, DownloadOutlined, PauseCircleOutlined,
-  PlayCircleOutlined, RedoOutlined, SendOutlined,
+  RedoOutlined, SendOutlined,
 } from '@ant-design/icons'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Dispatch, Finding, Task, TaskResult } from '../types'
-import { SeverityTag, StatusTag, fmtDur, fmtTime, kindText, rangeText } from '../lib/format'
+import { SeverityTag, StatusTag, attemptText, fmtDur, fmtTime, kindText, rangeText } from '../lib/format'
 import { copyText } from '../lib/clipboard'
 import { findingToMarkdown, findingsToMarkdown } from '../lib/findingMd'
 
@@ -76,11 +76,10 @@ export default function TaskDetail() {
   }, {})
   const actionable = (counts.critical || 0) + (counts.high || 0)
   const canCancel = t.status === 'queued' || t.status === 'running'
-  const canResume = (t.status === 'canceled' || t.status === 'failed') && !!t.session_id
   const canRetry = ['failed', 'canceled', 'completed'].includes(t.status)
 
   const confirmCancel = () => modal.confirm({
-    title: '确认中断？', content: '已得结果会保留，之后可以续跑（不重新烧 token）。',
+    title: '确认中断？', content: '已得结果会保留。之后点「重试」会接着这份 session 跑，不重头烧 token。',
     okText: '中断', okButtonProps: { danger: true }, cancelText: '取消',
     onOk: () => act(() => api.cancelTask(t.id), '已置中断标记，worker 将在数秒内终止子进程'),
   })
@@ -92,21 +91,19 @@ export default function TaskDetail() {
           <Link to="/logs"><Button type="text" icon={<ArrowLeftOutlined />}>日志</Button></Link>
           <Typography.Title level={5} style={{ margin: 0, fontFamily: 'monospace', fontSize: 14 }}>{t.id}</Typography.Title>
           <StatusTag status={t.status} />
-          {t.attempt > 0 && <Tag color="orange">已自动重试 {t.attempt} 次</Tag>}
+          {attemptText(t) && <Tag color="orange">{attemptText(t)}</Tag>}
         </Space>
         <Space wrap>
           <Button danger icon={<PauseCircleOutlined />} disabled={!canCancel} onClick={confirmCancel}>中断</Button>
           <Button
-            icon={<PlayCircleOutlined />} disabled={!canResume}
-            title={canResume ? '用已有 session 续跑，不重复消耗已完成的文件' : '没有可续跑的 session'}
-            onClick={() => act(() => api.resumeTask(t.id), '已重新排队，将用原 session 续跑')}
-          >
-            续跑
-          </Button>
-          <Button
             icon={<RedoOutlined />} disabled={!canRetry}
-            title="清零重试计数后重新排队"
-            onClick={() => act(() => api.retryTask(t.id), '已重新排队')}
+            title={t.session_id
+              ? '清零重试计数后重新排队；会用已有 session 接着跑，已完成/已失败的文件不重审'
+              : '清零重试计数后重新排队；没有可续的 session，会从头跑一遍'}
+            onClick={() => act(
+              () => api.retryTask(t.id),
+              t.session_id ? '已重新排队，将接着原 session 跑' : '已重新排队',
+            )}
           >
             重试
           </Button>
@@ -167,11 +164,21 @@ export default function TaskDetail() {
             {t.ocr_status || '—'} {t.exit_code ? `（退出码 ${t.exit_code}）` : ''}
           </Descriptions.Item>
           <Descriptions.Item label="session"><code>{t.session_id || '—'}</code></Descriptions.Item>
+          {t.status === 'running' && t.ocr_pid > 0 && (
+            <Descriptions.Item label="ocr 进程">
+              <Tag color="processing">pid {t.ocr_pid}</Tag>
+              <span style={{ opacity: 0.7, fontSize: 12 }}>
+                启动于 {fmtTime(t.ocr_started_at)}
+              </span>
+            </Descriptions.Item>
+          )}
           <Descriptions.Item label="创建 / 完成">
             {fmtTime(t.created_at)} → {fmtTime(t.finished_at)}
           </Descriptions.Item>
-          {t.next_retry_at && (
-            <Descriptions.Item label="下次重试"><Tag color="orange">{fmtTime(t.next_retry_at)}</Tag></Descriptions.Item>
+          {t.status === 'queued' && t.next_retry_at && (
+            <Descriptions.Item label="下次自动重试">
+              <Tag color="orange">{fmtTime(t.next_retry_at)}（第 {t.attempt + 1} 次）</Tag>
+            </Descriptions.Item>
           )}
           {data.coverage && (
             <Descriptions.Item label="覆盖率" span={2}>

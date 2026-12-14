@@ -19,7 +19,7 @@
 4. **同一个 PR 只能有一条摘要评论**。靠 `<!-- omnireview:summary:... -->` marker 定位后 PATCH。
    新增而不是更新，是噪音的最大来源。
 5. **行内评论必须先校验行号在 diff hunk 内**（`github.CommentableLines`）。不校验就是 422。
-6. **子进程环境用白名单，不用 `os.Environ()`**。worker 持有 GitHub token 与主密钥，
+6. **子进程环境用白名单，不用 `os.Environ()`**。serve 持有 GitHub token 与主密钥，
    而 ocr 会把代码发给外部 LLM。
 7. **中断必须发 SIGTERM，不是 SIGKILL**。ocr 要靠它收尾落盘并写 session，
    否则续跑退化成重跑。见 `ocr.Runner.Run` 里的 `cmd.Cancel`。
@@ -31,12 +31,17 @@
 11. **不要用 `OCR_LLM_*` 环境变量**。实测一旦设置，ocr 会短路掉整个 `llm` 配置块，
     `llm.extra_body` 不再注入请求——「思考强度」就彻底失效。端点/token/模型/extra_body
     一律写进每项目的 `<OCR_HOME>/config.json`（见 `ocr.WriteHomeConfig`）。
-12. **规则库是全局的，项目只做选用**。不要退回「项目存一份大 JSON」的形态；
-    规则改一处要能同时作用于多个项目。
-13. **项目规则必须在保存时校验**。ocr 对 rule.json 的结构错误是**静默忽略**的
+12. **规则归项目所有**。一条是 glob + Markdown，存在 `project_rule`，不活引用全局库。
+    跨项目复用靠勾选导出 / 导入快照，不要退回「改一处同时改所有项目」，
+    也不要退回项目里存一份不校验的大 JSON。
+13. **项目规则必须在保存和导入时校验**。ocr 对 rule.json 的结构错误是**静默忽略**的
     （只有 JSON 语法错误才报错），不拦住就会让用户以为规则生效。见 `ocr.NormalizeRuleJSON`。
-14. **配了规则库就不要指望仓库的 `.opencodereview/rule.json`**。实测优先级
-    `--rule` > Project > Global > Built-in；只有 `rules_json` 为空时才不传 `--rule`。
+14. **项目有启用的规则就不要指望仓库的 `.opencodereview/rule.json`**。实测优先级
+    `--rule` > Project > Global > Built-in；只有没有任何启用的项目规则、且 `rules_json` 为空时才不传 `--rule`。
+    导出必须带勾选的 id，空选择不能变成全量导出。
+    预览接口和面板上的「会不会传 `--rule`」必须与 `composeRules` 说同一件事：
+    已经出现过「面板说用仓库 rule.json、实际它被 `--rule` 顶掉了」的错，
+    所以判断只能来自后端预览，不能在前端写死。
 15. **`merge_system_rule` 缺省归一为 true**。设成 false 会替换掉内置 70 份规则。
 16. **重试必须保留 `session_id`**，并用 `--resume`，否则「重试」等于重新烧一遍 token。
 17. **确定性失败不要重试**（401/403/400/404/422、`authentication`、`invalid_request`）。
@@ -55,6 +60,13 @@
     引入顺序：先 `antd/dist/reset.css`，再 `./index.css`。
 23. **antd 5.22 的 `Space` 没有 `styles.item`**，需要等宽列用普通 flex div，别传未知属性。（`display:none !important`）。任何给容器写了
    `display:flex/grid` 的类都会盖掉 UA 样式表的 `[hidden]`，弹窗空壳会永久挂在页面上。
+
+24. **审查执行器跑在 serve 进程里，ocr 仍是一个任务一个子进程**。因此三件事缺一不可，
+    否则「serve 重启、ocr 继续跑」只是句空话：`Stdout`/`Stderr` 必须落**文件**
+    （指向 `bytes.Buffer` 时 `os/exec` 走管道，父进程一死子进程写满 64KB 就卡死或死在 EPIPE）；
+    `--output` 路径必须由调用方给定且确定；`ocr_pid` / `ocr_started_at` / `output_path`
+    必须在 `Wait` 之前落库。启动认领按「结果文件 → 进程存活 → session 重排」三条线索依次试，
+    顺序不能颠倒：先看进程会漏掉已经跑完的结果，先重排会让同一个审查跑两份。
 
 ## 测试约定
 

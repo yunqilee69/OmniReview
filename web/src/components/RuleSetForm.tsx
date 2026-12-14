@@ -1,7 +1,7 @@
 import { App as AntApp, AutoComplete, Form, Input, Modal, Select } from 'antd'
 import { useState } from 'react'
 import { api } from '../api'
-import type { RuleSet } from '../types'
+import type { ProjectRule } from '../types'
 
 const GLOB_PRESETS = [
   '**/*.java', '**/*.{py,pyi,ipynb}', '**/*.go', '**/*.{ts,js,tsx,jsx}',
@@ -9,13 +9,14 @@ const GLOB_PRESETS = [
 ]
 
 interface Props {
-  ruleSet: RuleSet | null
+  projectId: string
+  ruleSet: ProjectRule | null
   preset?: { name: string; path_glob: string; content: string }
   onClose: () => void
   onSaved: () => void
 }
 
-export default function RuleSetForm({ ruleSet, preset, onClose, onSaved }: Props) {
+export default function RuleSetForm({ projectId, ruleSet, preset, onClose, onSaved }: Props) {
   const { message } = AntApp.useApp()
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
@@ -24,7 +25,7 @@ export default function RuleSetForm({ ruleSet, preset, onClose, onSaved }: Props
     const v = await form.validateFields()
     setSaving(true)
     try {
-      await api.saveRuleSet({
+      await api.saveProjectRule(projectId, {
         id: ruleSet?.id ?? '',
         name: v.name,
         path_glob: v.path_glob ?? '',

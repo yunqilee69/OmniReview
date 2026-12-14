@@ -16,6 +16,7 @@ const task = (over: Partial<Task> = {}): Task => ({
   base_sha: 'aaaa1111', head_sha: 'bbbb2222', merge_base_sha: 'aaaa1111',
   background: '', status: 'completed', cancel_requested: false, attempt: 0,
   next_retry_at: '', session_id: '', ocr_status: 'complete', exit_code: 0,
+  ocr_pid: 0, ocr_started_at: '', output_path: '',
   error: '', message: '', files_reviewed: 3, comments_count: 1,
   total_tokens: 1000, elapsed_ms: 2000, created_at: '', started_at: '', finished_at: '',
   ...over,
